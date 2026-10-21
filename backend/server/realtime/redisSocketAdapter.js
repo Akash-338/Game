@@ -7,9 +7,12 @@ export async function attachRedisSocketAdapter(io, runtimeConfig, logger = conso
 
   const redisOptions = {
     lazyConnect: true,
-    maxRetriesPerRequest: null,
+    maxRetriesPerRequest: 1,
     enableReadyCheck: true,
-    connectTimeout: 8_000
+    enableAutoPipelining: true,
+    keepAlive: 10_000,
+    connectTimeout: 3_000,
+    commandTimeout: 5_000
   };
   const publisher = new Redis(runtimeConfig.redisUrl, redisOptions);
   const subscriber = publisher.duplicate(redisOptions);

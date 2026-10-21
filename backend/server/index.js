@@ -1,6 +1,7 @@
 import express from "express";
 import { createServer } from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Server } from "socket.io";
 import { createServer as createViteServer } from "vite";
 import {
@@ -16,6 +17,8 @@ import { configureProductionStaticRouting } from "./productionStaticRouting.js";
 import sqliteGameRepository from "./game/repositories/sqliteGameRepositoryRuntime.js";
 import { createGameRepository } from "./game/repositories/gameRepositoryFactory.js";
 import { createAsyncGameCommandDispatcher } from "./game/repositories/asyncGameCommandDispatcher.js";
+
+if (typeof process.loadEnvFile === "function") process.loadEnvFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.env"));
 
 const purgedUnfinishedRooms = purgeUnfinishedRoomSessions();
 bootstrapPacks();
@@ -80,14 +83,15 @@ function emitRoom(roomId) {
 }
 async function emitCloudRoom(roomId) {
   const pendingHostReturn = hostWaitingState(roomId);
-  for (const socket of io.sockets.sockets.values()) {
-    if (socket.data.roomId !== roomId) continue;
-    const view = socket.data.isHost && socket.data.viewMode !== "player"
-      ? await gameCommandDispatcher.getAudienceSnapshot({ roomId, hostToken: socket.data.hostToken, isHost: true, peek: socket.data.peek })
-      : await gameCommandDispatcher.getAudienceSnapshot({ roomId, sessionToken: socket.data.sessionToken, playerId: socket.data.playerId, isGhost: socket.data.isGhost });
-    socket.emit("roomSnapshot", view);
-    if (pendingHostReturn && !socket.data.isHost) socket.emit("hostReconnectWaiting", { deadline: pendingHostReturn.deadline });
-  }
+  await Promise.all([...io.sockets.sockets.values()]
+    .filter((socket) => socket.data.roomId === roomId)
+    .map(async (socket) => {
+      const view = socket.data.isHost && socket.data.viewMode !== "player"
+        ? await gameCommandDispatcher.getAudienceSnapshot({ roomId, hostToken: socket.data.hostToken, isHost: true, peek: socket.data.peek })
+        : await gameCommandDispatcher.getAudienceSnapshot({ roomId, sessionToken: socket.data.sessionToken, playerId: socket.data.playerId, isGhost: socket.data.isGhost });
+      socket.emit("roomSnapshot", view);
+      if (pendingHostReturn && !socket.data.isHost) socket.emit("hostReconnectWaiting", { deadline: pendingHostReturn.deadline });
+    }));
 }
 function emitAuthoritativeRoom(roomId) {
   return gameCommandDispatcher.isCloud ? emitCloudRoom(roomId) : emitRoom(roomId);
@@ -186,7 +190,7 @@ io.on("connection", (socket) => {
 });
 
 if (process.env.NODE_ENV === "development") {
-  const vite = await createViteServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: "spa" });
+  const vite = await createViteServer({ configLoader: "native", server: { middlewareMode: true, hmr: false, ws: false }, appType: "spa" });
   app.use(vite.middlewares);
 } else {
   configureProductionStaticRouting(app, { projectRoot, staticMiddleware: express.static });

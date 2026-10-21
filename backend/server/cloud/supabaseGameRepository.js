@@ -32,6 +32,8 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
     auth: { autoRefreshToken: false, persistSession: false },
     global: { fetch: serverFetchWithRetry }
   });
+  const snapshotCache = new Map();
+  const snapshotCacheTtlMs = 75;
 
   async function callRpc(name, parameters) {
     const { data, error } = await client.rpc(name, parameters);
@@ -107,42 +109,44 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
       return data[0] || null;
     },
     async getAudienceSnapshot({ roomId, sessionToken = null, hostToken = null, peek = false }) {
-      const { data: roomRows, error: roomError } = await client
+      const cacheKey = JSON.stringify([roomId, sessionToken || "", hostToken || "", Boolean(peek)]);
+      const cached = snapshotCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) return cached.value;
+      const snapshotPromise = (async () => {
+      const roomQuery = client
         .from("rooms")
         .select("id,room_code,host_token,status,impostor_count,show_category_to_impostor,show_hint_to_impostor,selected_categories,selected_word_entry_id,current_turn_position,sound_muted,game_phase,clue_cycle_limit,vote_number,vote_candidates,winner,discussion_locked")
         .eq("id", roomId)
         .limit(1);
-      if (roomError) throw new Error(`Supabase room snapshot query failed: ${roomError.message}`);
-      const room = roomRows[0] || null;
-      if (!room) return null;
-
-      const { data: publicPlayers, error: playersError } = await client
+      const playersQuery = client
         .from("players")
         .select("id,user_id,avatar_id,avatar_color,is_ghost,is_ready,is_connected,is_kicked,turn_position,joined_at,left_at")
         .eq("room_id", roomId);
-      if (playersError) throw new Error(`Supabase player snapshot query failed: ${playersError.message}`);
-
-      const { data: latestRounds, error: roundsError } = await client
+      const roundsQuery = client
         .from("rounds")
         .select("id,round_number,status,category,actual_word,impostor_hint,show_category_to_impostor,show_hint_to_impostor,started_at,revealed_at,finished_at")
         .eq("room_id", roomId)
         .order("round_number", { ascending: false })
         .limit(1);
+      const viewerQuery = sessionToken
+        ? client.from("players").select("id,role,is_ghost,is_kicked").eq("room_id", roomId).eq("session_token", sessionToken).limit(1)
+        : Promise.resolve({ data: [], error: null });
+      const [
+        { data: roomRows, error: roomError },
+        { data: publicPlayers, error: playersError },
+        { data: latestRounds, error: roundsError },
+        { data: viewerRows, error: viewerError }
+      ] = await Promise.all([roomQuery, playersQuery, roundsQuery, viewerQuery]);
+      if (roomError) throw new Error(`Supabase room snapshot query failed: ${roomError.message}`);
+      const room = roomRows[0] || null;
+      if (!room) return null;
+      if (playersError) throw new Error(`Supabase player snapshot query failed: ${playersError.message}`);
       if (roundsError) throw new Error(`Supabase round snapshot query failed: ${roundsError.message}`);
       const round = latestRounds[0] || null;
       const verifiedHost = Boolean(hostToken && room.host_token === hostToken);
 
-      let viewerPlayer = null;
-      if (sessionToken) {
-        const { data: viewerRows, error: viewerError } = await client
-          .from("players")
-          .select("id,role,is_ghost,is_kicked")
-          .eq("room_id", roomId)
-          .eq("session_token", sessionToken)
-          .limit(1);
-        if (viewerError) throw new Error(`Supabase viewer snapshot query failed: ${viewerError.message}`);
-        viewerPlayer = viewerRows[0] || null;
-      }
+      if (viewerError) throw new Error(`Supabase viewer snapshot query failed: ${viewerError.message}`);
+      const viewerPlayer = viewerRows[0] || null;
 
       const rolesAreVisible = Boolean(round && (room.status === "revealed" || viewerPlayer?.is_ghost || (verifiedHost && peek)));
       const roleRowsPromise = rolesAreVisible
@@ -200,6 +204,14 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
       }
       const directMessages = directResponses.flatMap ? [...new Map(directResponses.flatMap((response) => response.data || []).map((message) => [message.id, message])).values()] : [];
       return buildCloudSnapshot({ room, players: playersWithVisibleRoles, round, hints: hintsResponse.data || [], votes: votesResponse.data || [], directMessages, discussionMessages: discussionResponse.data || [], events: eventsResponse.data || [], scores: scoresResponse.data || [], scoreEvents: scoreEventsResponse.data || [], viewer: { playerId: viewerPlayer?.id || null, isHost: verifiedHost, peek: verifiedHost && Boolean(peek) }, hostData });
+      })();
+      snapshotCache.set(cacheKey, { expiresAt: Date.now() + snapshotCacheTtlMs, value: snapshotPromise });
+      try {
+        return await snapshotPromise;
+      } catch (error) {
+        snapshotCache.delete(cacheKey);
+        throw error;
+      }
     },
     async seedWordPack({ id, packId, name, version, filePath, uploadedAt, isDefault, entries }) {
       if (!Array.isArray(entries) || !entries.length) throw new Error("Supabase word pack seed requires at least one entry.");
