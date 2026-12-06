@@ -12,9 +12,9 @@ export function configureProductionStaticRouting(app, {
 
   if (frontendAvailable) {
     app.use(staticMiddleware(publicDir));
-    app.get("*", (_req, res) => res.sendFile(indexFile));
+    app.get("/{*splat}", (_req, res) => res.sendFile(indexFile));
   } else {
-    app.get("*", (_req, res) => res.status(404).json({
+    app.get("/{*splat}", (_req, res) => res.status(404).json({
       ok: false,
       error: "This is a realtime backend endpoint. Configure the frontend to use its public Socket.IO origin."
     }));

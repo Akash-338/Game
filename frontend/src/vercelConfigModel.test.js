@@ -11,11 +11,11 @@ const vercelConfig = JSON.parse(fs.readFileSync(path.join(frontendDirectory, "ve
 describe("Vercel frontend boundary", () => {
   test("declares the browser dependencies needed when frontend is the Vercel root directory", () => {
     expect(manifest.dependencies).toMatchObject({
-      react: "^19.2.1",
-      "react-dom": "^19.2.1",
-      "socket.io-client": "^4.8.3"
+      react: "^19.3.1",
+      "react-dom": "^19.3.1",
+      "socket.io-client": "^4.8.4"
     });
-    expect(manifest.devDependencies.vite).toBe("^7.1.7");
+    expect(manifest.devDependencies.vite).toBe("^8.4.1");
     expect(manifest.scripts.build).toBe("vite build --config vite.vercel.config.js");
     expect(manifest.scripts["build:vercel"]).toBe("vite build --config vite.vercel.config.js");
   });
