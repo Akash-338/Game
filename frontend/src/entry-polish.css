@@ -10,3 +10,10 @@
 .mode-switch-button { background:rgba(231,175,66,.17); border:1px solid rgba(231,175,66,.4); border-radius:9px; color:#ffdd92; font-size:.69rem; font-weight:900; letter-spacing:.02em; min-height:33px; padding:0 9px; }
 .mode-switch-button:hover,.mode-switch-button:focus-visible { background:rgba(231,175,66,.3); outline:none; }
 @media (max-width:680px) { .mode-switch-button { font-size:.64rem; padding:0 7px; } .entry-mode-tabs { margin-top:12px; } }
+
+.entry-reveal,.entry-reveal-delayed { animation: app-intro .35s cubic-bezier(.2,.7,.2,1) both; }
+.entry-reveal-delayed { animation-delay: .08s; }
+.flash-alert-enter { animation: flash-alert-pop .16s ease-out both; }
+.screen-loading { align-items:center; color:var(--cream); display:grid; font-weight:700; min-height:45vh; place-items:center; }
+@keyframes app-intro { from { opacity:0; transform:translateY(18px); } to { opacity:1; transform:translateY(0); } }
+@keyframes flash-alert-pop { from { opacity:0; transform:scale(.96); } to { opacity:1; transform:scale(1); } }

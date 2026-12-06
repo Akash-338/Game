@@ -1,27 +1,17 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
-import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { sameWordEntryId } from "../../backend/shared/wordEntryId.js";
 import { buildPlayerHintCards } from "./hintBoardModel.js";
 import { isDiscussionPinned } from "./discussionPanelModel.js";
 import { shouldDismissRoomActivity } from "./activityDockModel.js";
 import { getBackNavigation } from "./navigationModel.js";
 import { formatPublicVoteResult } from "./voteResultModel.js";
-import { clearSession, safeReadSession, saveSession, send, socket } from "./lib/gameSocket.js";
+import { clearSession, getSocket, safeReadSession, saveSession, send } from "./lib/gameSocket.js";
 import { reconcilePlayerSessionMode } from "./playerSessionModel.js";
 import { RoomActivityContext } from "./roomActivityContext.js";
 import { shouldCloseRoomActivityOnGameTransition } from "./roomActivityTransitionModel.js";
-import { GhostButton, PrimaryButton } from "./components/buttons.jsx";
-import { Avatar, HostReconnectNotice, Presence, TopBar } from "./components/gameShell.jsx";
-import { PlayerLobby } from "./views/PlayerLobby.jsx";
 import { EntryPage } from "./views/EntryPage.jsx";
-import { HostDashboard } from "./views/HostDashboard.jsx";
 import { Decor } from "./components/Decor.jsx";
 import { ErrorToast } from "./components/feedback.jsx";
-import { GhostRoles, HintBoard, PlayerGame, Results, RoleEnvelope, VotingPanel } from "./views/GameplayViews.jsx";
-import { RoomActivityPanel } from "./views/RoomActivityPanel.jsx";
 import "./hint-history.css";
 import "./host-recovery.css";
 import "./host-reconnect-waiting.css";
@@ -31,11 +21,14 @@ import "./role-reveal.css";
 import "./voting-discussion.css";
 import "./back-navigation.css";
 import "./entry-polish.css";
-import {
-  BellRing, Check, ChevronLeft, ChevronRight, CircleAlert, Crown, Dice5, DoorOpen, Eye, EyeOff, GripVertical,
-  KeyRound, LogOut, MessageCircle, Mic2, Moon, PartyPopper, Plus, Radio, RefreshCcw, Send, ShieldQuestion, Sparkles,
-  Timer, Trophy, UsersRound, Vote, Volume2, VolumeX, WandSparkles, X
-} from "lucide-react";
+import { BellRing } from "lucide-react";
+
+const loadNamedView = (loader, exportName) => lazy(() => loader().then((module) => ({ default: module[exportName] })));
+const PlayerLobby = loadNamedView(() => import("./views/PlayerLobby.jsx"), "PlayerLobby");
+const HostDashboard = loadNamedView(() => import("./views/HostDashboard.jsx"), "HostDashboard");
+const PlayerGame = loadNamedView(() => import("./views/GameplayViews.jsx"), "PlayerGame");
+const Results = loadNamedView(() => import("./views/GameplayViews.jsx"), "Results");
+const RoomActivityPanel = loadNamedView(() => import("./views/RoomActivityPanel.jsx"), "RoomActivityPanel");
 
 function playTone(kind = "tap") {
   try {
@@ -68,6 +61,13 @@ function App() {
   };
 
   useEffect(() => {
+    if (!identity) return;
+    let active = true;
+    let socket;
+    const removeListeners = () => {
+      if (!socket) return;
+      socket.off("roomSnapshot", onSnapshot); socket.off("roleAssigned", onAssigned); socket.off("turnChanged", onTurn); socket.off("flashAlert", onFlash); socket.off("nudge", onNudge); socket.off("voteResolved", onVoteResolved); socket.off("kicked", onKicked); socket.off("sessionRestarted", onRestarted); socket.off("roomEnded", onRoomEnded); socket.off("hostReconnectWaiting", onHostReconnectWaiting); socket.off("hostReconnected", onHostReconnected);
+    };
     const onSnapshot = (data) => refreshView(data);
     const onAssigned = () => { vibrate([35, 35, 45]); if (soundEnabled && !game?.room?.soundMuted) playTone("tap"); };
     const onTurn = ({ playerId }) => { if (playerId === identity?.playerId) { vibrate([55, 35, 55]); if (soundEnabled && !game?.room?.soundMuted) playTone("tap"); } };
@@ -86,8 +86,12 @@ function App() {
     const onRoomEnded = ({ message } = {}) => { setHostReconnectDeadline(null); clearSession(); setIdentity(null); setGame(null); setScreen("entry"); setFailure(message || "The host ended this room."); };
     const onHostReconnectWaiting = ({ deadline } = {}) => setHostReconnectDeadline(Number(deadline) || Date.now() + 20_000);
     const onHostReconnected = () => setHostReconnectDeadline(null);
-    socket.on("roomSnapshot", onSnapshot); socket.on("roleAssigned", onAssigned); socket.on("turnChanged", onTurn); socket.on("flashAlert", onFlash); socket.on("nudge", onNudge); socket.on("voteResolved", onVoteResolved); socket.on("kicked", onKicked); socket.on("sessionRestarted", onRestarted); socket.on("roomEnded", onRoomEnded); socket.on("hostReconnectWaiting", onHostReconnectWaiting); socket.on("hostReconnected", onHostReconnected);
-    return () => { socket.off("roomSnapshot", onSnapshot); socket.off("roleAssigned", onAssigned); socket.off("turnChanged", onTurn); socket.off("flashAlert", onFlash); socket.off("nudge", onNudge); socket.off("voteResolved", onVoteResolved); socket.off("kicked", onKicked); socket.off("sessionRestarted", onRestarted); socket.off("roomEnded", onRoomEnded); socket.off("hostReconnectWaiting", onHostReconnectWaiting); socket.off("hostReconnected", onHostReconnected); };
+    getSocket().then((client) => {
+      if (!active) return;
+      socket = client;
+      socket.on("roomSnapshot", onSnapshot); socket.on("roleAssigned", onAssigned); socket.on("turnChanged", onTurn); socket.on("flashAlert", onFlash); socket.on("nudge", onNudge); socket.on("voteResolved", onVoteResolved); socket.on("kicked", onKicked); socket.on("sessionRestarted", onRestarted); socket.on("roomEnded", onRoomEnded); socket.on("hostReconnectWaiting", onHostReconnectWaiting); socket.on("hostReconnected", onHostReconnected);
+    }).catch(() => {});
+    return () => { active = false; removeListeners(); };
   }, [identity?.playerId, identity?.role, identity?.isGhost, soundEnabled, game?.room?.soundMuted]);
 
   useEffect(() => {
@@ -100,17 +104,25 @@ function App() {
 
   useEffect(() => {
     const saved = safeReadSession(); if (!saved) return;
+    let active = true;
+    let socket;
     const resume = async () => {
+      if (!active) return;
       try {
         if (saved.role === "host") {
-          const response = await send("resumeHost", { hostToken: saved.hostToken, sessionToken: saved.sessionToken }); const next = { ...saved, playerId: response.playerId || saved.playerId, sessionToken: response.sessionToken || saved.sessionToken, userId: response.userId || saved.userId, isGhost: response.isGhost ?? saved.isGhost }; saveSession(next); setIdentity(next); refreshView(response.snapshot); if (next.viewMode === "player" && next.playerId) await send("setHostViewMode", { hostToken: next.hostToken, mode: "player" });
+          const response = await send("resumeHost", { hostToken: saved.hostToken, sessionToken: saved.sessionToken }); if (!active) return; const next = { ...saved, playerId: response.playerId || saved.playerId, sessionToken: response.sessionToken || saved.sessionToken, userId: response.userId || saved.userId, isGhost: response.isGhost ?? saved.isGhost }; saveSession(next); setIdentity(next); refreshView(response.snapshot); if (next.viewMode === "player" && next.playerId) await send("setHostViewMode", { hostToken: next.hostToken, mode: "player" });
         } else if (saved.roomCode && saved.password) {
-          const response = await send("joinRoom", { roomCode: saved.roomCode, password: saved.password, userId: saved.userId, isGhost: saved.isGhost, sessionToken: saved.sessionToken });
+          const response = await send("joinRoom", { roomCode: saved.roomCode, password: saved.password, userId: saved.userId, isGhost: saved.isGhost, sessionToken: saved.sessionToken }); if (!active) return;
           const next = { ...saved, playerId: response.playerId, sessionToken: response.sessionToken, isGhost: Boolean(response.isGhost) }; saveSession(next); setIdentity(next); refreshView(response.snapshot);
         }
-      } catch { clearSession(); setIdentity(null); }
+      } catch { if (active) { clearSession(); setIdentity(null); } }
     };
-    if (socket.connected) resume(); else socket.once("connect", resume);
+    getSocket().then((client) => {
+      if (!active) return;
+      socket = client;
+      if (socket.connected) resume(); else socket.once("connect", resume);
+    }).catch(() => { if (active) { clearSession(); setIdentity(null); } });
+    return () => { active = false; socket?.off("connect", resume); };
   }, []);
 
   const setHostSession = (response, password = "") => {
@@ -126,16 +138,18 @@ function App() {
       saveSession(next); setIdentity(next); refreshView(response.snapshot); if (soundEnabled) playTone("tap");
     } catch (err) { setFailure(err.message); }
   };
-  const leave = () => { if (identity?.role === "player" && identity.sessionToken && socket.connected) socket.emit("leaveRoom", { sessionToken: identity.sessionToken }); clearSession(); setIdentity(null); setGame(null); setScreen("entry"); setPeekOpen(false); setRoomActivityOpen(false); };
+  const leave = () => { if (identity?.role === "player" && identity.sessionToken) void getSocket().then((socket) => { if (socket.connected) socket.emit("leaveRoom", { sessionToken: identity.sessionToken }); }).catch(() => {}); clearSession(); setIdentity(null); setGame(null); setScreen("entry"); setPeekOpen(false); setRoomActivityOpen(false); };
   const endHostedRoom = async () => { try { if (identity?.hostToken) await send("endRoom", { hostToken: identity.hostToken }); } catch (error) { setFailure(error.message); } finally { leave(); } };
   const switchHostView = async (viewMode) => { try { await send("setHostViewMode", { hostToken: identity.hostToken, mode: viewMode }); const next = { ...identity, viewMode }; saveSession(next); setIdentity(next); setScreen(viewMode === "host" ? "host" : game?.room?.status === "revealed" ? "results" : game?.room?.status === "playing" ? "game" : "lobby"); } catch (error) { setFailure(error.message); } };
 
   return <RoomActivityContext.Provider value={{ open: roomActivityOpen, setOpen: setRoomActivityOpen }}><main className="app-shell">
     <Decor />
     <ErrorToast error={error} onClose={() => setError("")} />
-    <AnimatePresence>{flash && <motion.div className="flash-alert" role="status" aria-live="polite" initial={{ opacity: 0, scale: .96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .96 }}><BellRing size={30}/><strong>{flash.message}</strong></motion.div>}</AnimatePresence>
-    {!identity || screen === "entry" ? <EntryPage onCreate={enterCreate} onJoin={enterPlayer} onRecover={enterRecover} /> : identity.role === "host" && identity.viewMode !== "player" ? <HostDashboard game={game} hostToken={identity.hostToken} onHostSession={setHostSession} onLeave={endHostedRoom} onSwitchToPlayer={identity.playerId ? () => switchHostView("player") : null} peekOpen={peekOpen} setPeekOpen={setPeekOpen} soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} fail={setFailure} /> : screen === "lobby" ? <PlayerLobby game={game} identity={identity} fail={setFailure} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} /> : screen === "results" ? <Results game={game} identity={identity} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} /> : <PlayerGame game={game} identity={identity} fail={setFailure} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} />}
-    {identity && game && <RoomActivityPanel game={game} identity={identity} fail={setFailure}/>} 
+    {flash && <div className="flash-alert flash-alert-enter" role="status" aria-live="polite"><BellRing size={30}/><strong>{flash.message}</strong></div>}
+    <Suspense fallback={<div className="screen-loading" role="status" aria-live="polite">Loading…</div>}>
+      {!identity || screen === "entry" ? <EntryPage onCreate={enterCreate} onJoin={enterPlayer} onRecover={enterRecover} /> : identity.role === "host" && identity.viewMode !== "player" ? <HostDashboard game={game} hostToken={identity.hostToken} onHostSession={setHostSession} onLeave={endHostedRoom} onSwitchToPlayer={identity.playerId ? () => switchHostView("player") : null} peekOpen={peekOpen} setPeekOpen={setPeekOpen} soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} fail={setFailure} /> : screen === "lobby" ? <PlayerLobby game={game} identity={identity} fail={setFailure} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} /> : screen === "results" ? <Results game={game} identity={identity} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} /> : <PlayerGame game={game} identity={identity} fail={setFailure} onLeave={identity.role === "host" ? endHostedRoom : leave} hostReconnectDeadline={hostReconnectDeadline} onSwitchToHost={identity.role === "host" ? () => switchHostView("host") : null} />}
+    </Suspense>
+    {identity && game && <Suspense fallback={null}><RoomActivityPanel game={game} identity={identity} fail={setFailure}/></Suspense>}
   </main></RoomActivityContext.Provider>;
 }
 

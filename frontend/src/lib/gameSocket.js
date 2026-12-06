@@ -1,8 +1,18 @@
-import { io } from "socket.io-client";
 import { resolveRealtimeUrl } from "../realtimeEndpointModel.js";
 
-const realtimeUrl = resolveRealtimeUrl(import.meta.env.VITE_REALTIME_URL);
-export const socket = io(realtimeUrl, { autoConnect: true, transports: ["websocket"] });
+let socketPromise;
+
+export function getSocket() {
+  if (!socketPromise) {
+    socketPromise = import("socket.io-client")
+      .then(({ io }) => io(resolveRealtimeUrl(import.meta.env.VITE_REALTIME_URL), { autoConnect: true, transports: ["websocket"] }))
+      .catch((error) => {
+        socketPromise = null;
+        throw error;
+      });
+  }
+  return socketPromise;
+}
 
 const storageKey = "word-impostor-session";
 
@@ -17,7 +27,8 @@ export const safeReadSession = () => {
 export const saveSession = (payload) => sessionStorage.setItem(storageKey, JSON.stringify(payload));
 export const clearSession = () => sessionStorage.removeItem(storageKey);
 
-export function send(event, data = {}) {
+export async function send(event, data = {}) {
+  const socket = await getSocket();
   return new Promise((resolve, reject) => socket.emit(event, data, (response) => response?.ok
     ? resolve(response)
     : reject(new Error(response?.error || "Could not complete that action."))));

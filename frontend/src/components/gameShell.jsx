@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { BellRing, Check, Crown, LogOut, MessageCircle, Timer, X } from "lucide-react";
 import { getAvatarInitials } from "../avatarModel.js";
-import { socket } from "../lib/gameSocket.js";
+import { getSocket } from "../lib/gameSocket.js";
 import { RoomActivityContext } from "../roomActivityContext.js";
 import { subscribeToConnectionStatus } from "../socketConnectionModel.js";
 
@@ -22,9 +22,16 @@ export function Presence({ connected }) {
 export function TopBar({ game, player, onLeave, host = false, modeAction = null }) {
   const roomActivity = useContext(RoomActivityContext);
   const activityCount = game?.directMessages?.length || 0;
-  const [connected, setConnected] = useState(() => Boolean(socket.connected));
+  const [connected, setConnected] = useState(false);
 
-  useEffect(() => subscribeToConnectionStatus(socket, setConnected), []);
+  useEffect(() => {
+    let active = true;
+    let unsubscribe;
+    getSocket().then((socket) => {
+      if (active) unsubscribe = subscribeToConnectionStatus(socket, setConnected);
+    }).catch(() => {});
+    return () => { active = false; unsubscribe?.(); };
+  }, []);
 
   return <header className="topbar"><div className="room-badge"><span className="room-candle"/><span><small>ROOM</small><strong>{game?.room?.roomCode || "—"}</strong></span></div><div className="topbar-right">{roomActivity && <button className={`icon-button room-activity-button ${roomActivity.open ? "active" : ""}`} onClick={() => roomActivity.setOpen(!roomActivity.open)} title="Open private messages" aria-label="Open private messages" aria-expanded={roomActivity.open}><MessageCircle size={18}/>{activityCount > 0 && <b className="activity-count" aria-label={`${activityCount} private messages`}>{activityCount > 9 ? "9+" : activityCount}</b>}</button>}{modeAction && <button className="mode-switch-button" onClick={modeAction.onClick}>{modeAction.label}</button>}{player && <><Avatar player={player} size="small"/><span className="user-label">{player.userId}</span></>}<span className="connection-label"><Presence connected={connected}/>{connected ? "Live" : "Offline"}</span>{host && <span className="host-pill"><Crown size={13}/> Host</span>}<button className="icon-button" onClick={onLeave} title={host ? "End room" : "Leave room"} aria-label={host ? "End this room" : "Leave this room and remove yourself from the table"}><LogOut size={18}/></button></div></header>;
 }
