@@ -83,7 +83,6 @@ const deployedBaseUrl = typeof process.env.WORD_IMPOSTOR_TEST_BASE_URL === "stri
 const port = 4700 + Math.floor(Math.random() * 200);
 const baseUrl = deployedBaseUrl || `http://127.0.0.1:${port}`;
 const roomCode = `CE${Date.now().toString().slice(-8)}`;
-const password = "entry-check";
 const server = deployedBaseUrl ? null : spawn(process.execPath, ["backend/server/index.js"], {
   cwd: projectRoot,
   env: { ...process.env, NODE_ENV: "production", PORT: String(port), WORD_IMPOSTOR_CLOUD_MODE: "true", WORD_IMPOSTOR_REDIS_ADAPTER_ENABLED: "false" },
@@ -100,7 +99,7 @@ try {
   await waitForHealth(baseUrl, server || { stdout: null, stderr: null }, { expectRedisAdapter: Boolean(deployedBaseUrl) });
   setStage("room-create");
   const host = await connect(baseUrl); sockets.push(host);
-  const created = await request(host, "createRoom", { roomCode, password, hostUserId: "Creator" });
+  const created = await request(host, "createRoom", { roomCode, hostUserId: "Creator" });
   roomId = (await repository.findRoomByCode(roomCode))?.id || null;
   assert.ok(roomId, "Cloud-created room must be persisted in Supabase.");
   assert.ok(created.snapshot.packs.length > 0, "A host snapshot must expose pack controls.");
@@ -121,13 +120,13 @@ try {
 
   setStage("player-join");
   const player = await connect(baseUrl); sockets.push(player);
-  const joined = await request(player, "joinRoom", { roomCode, password, userId: "Guest" });
+  const joined = await request(player, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Guest" });
   assert.equal(joined.snapshot.packs.length, 0, "A player snapshot must not expose host pack controls.");
   assert.equal(joined.snapshot.wordChoices.length, 0, "A player snapshot must not expose host word choices.");
   assert.equal(joined.snapshot.ownRole, null, "A lobby player must not receive a role.");
 
   const thirdPlayer = await connect(baseUrl); sockets.push(thirdPlayer);
-  const thirdJoined = await request(thirdPlayer, "joinRoom", { roomCode, password, userId: "Third" });
+  const thirdJoined = await request(thirdPlayer, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Third" });
   const activeSeats = [
     { socket: host, sessionToken: created.sessionToken, playerId: created.playerId },
     { socket: player, sessionToken: joined.sessionToken, playerId: joined.playerId },
@@ -197,7 +196,7 @@ try {
   assert.equal(afterPackDelete.packs.some((pack) => pack.packId === customPackId), false, "Cloud custom pack deletion must remove host-only metadata after the round.");
   setStage("voluntary-leave");
   const rejoinedThirdPlayer = await connect(baseUrl); sockets.push(rejoinedThirdPlayer);
-  const rejoinedThird = await request(rejoinedThirdPlayer, "joinRoom", { roomCode, password, userId: "Third", sessionToken: thirdJoined.sessionToken });
+  const rejoinedThird = await request(rejoinedThirdPlayer, "resumePlayer", { sessionToken: thirdJoined.sessionToken });
   assert.equal(rejoinedThird.playerId, thirdJoined.playerId, "A disconnected cloud player must reclaim the same seat before voluntarily leaving.");
   const voluntaryLeave = await request(rejoinedThirdPlayer, "leaveRoom", { sessionToken: rejoinedThird.sessionToken });
   assert.equal(voluntaryLeave.result, "waiting", "A lobby departure must leave the session open for the remaining table.");
@@ -208,8 +207,8 @@ try {
   host.disconnect();
   await delay(120);
   const recoveredHost = await connect(baseUrl); sockets.push(recoveredHost);
-  const recovered = await request(recoveredHost, "recoverHost", { roomCode, password });
-  assert.equal(recovered.hostToken, created.hostToken, "Password-verified recovery must retain the original host authority.");
+  const recovered = await request(recoveredHost, "resumeHost", { hostToken: created.hostToken, inviteToken: created.inviteToken });
+  assert.equal(recovered.hostToken, created.hostToken, "Private host-link recovery must retain the original host authority.");
   assert.ok(recovered.snapshot.packs.length > 0, "Recovered hosts must receive host-only controls.");
   assert.equal(recovered.snapshot.directMessages.length, 0, "Host snapshots must not receive private player direct messages.");
   await request(recoveredHost, "endRoom", { hostToken: created.hostToken });

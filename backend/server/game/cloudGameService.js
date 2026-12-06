@@ -1,5 +1,5 @@
-import crypto from "node:crypto";
 import { nanoid } from "nanoid";
+import { createRoomInviteToken, hashRoomInviteToken } from "./roomInviteToken.js";
 
 const avatarIds = ["Fox", "Owl", "Panda", "Otter", "Rabbit", "Cat", "Koala", "Bee", "Frog", "Tiger", "Whale", "Parrot"];
 const avatarColors = ["#D86B4C", "#E9AE42", "#4C8A70", "#8C5E99", "#4D769D", "#C95B6A", "#A56B48", "#5F9B94"];
@@ -14,19 +14,6 @@ function normalizeRoomCode(value) {
 
 function normalizeUserId(value) {
   return String(value || "").trim();
-}
-
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
-}
-
-function matchesPassword(password, stored) {
-  const [salt, expected] = String(stored || "").split(":");
-  if (!salt || !expected) return false;
-  const actual = crypto.scryptSync(password, salt, 64).toString("hex");
-  return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
 }
 
 function avatarFor(players, random) {
@@ -53,29 +40,32 @@ export function createCloudGameService({ repository, now = () => Date.now(), ran
   const operationId = (label) => `cloud-service-${label}-${idFactory()}`;
 
   return {
-    async createRoom({ roomCode, password, hostUserId = "" }) {
+    async createRoom({ roomCode, hostUserId = "" }) {
       const normalizedCode = normalizeRoomCode(roomCode);
       const creatorName = normalizeUserId(hostUserId);
       ensure(/^[A-Z0-9]{4,12}$/.test(normalizedCode), "Room ID must be 4–12 letters or numbers.");
-      ensure(String(password || "").length >= 4, "Room password needs at least 4 characters.");
       ensure(!creatorName || creatorName.length <= 20, "Host display name must be 1–20 characters.");
       const createdAt = now();
-      const room = { id: idFactory(), roomCode: normalizedCode, passwordHash: hashPassword(password), hostUserId: creatorName || "Host1234", hostToken: nanoid(32), createdAt };
+      const inviteToken = createRoomInviteToken();
+      const room = { id: idFactory(), roomCode: normalizedCode, inviteTokenHash: hashRoomInviteToken(inviteToken), hostUserId: creatorName || "Host1234", hostToken: nanoid(32), createdAt };
       const creatorPlayer = creatorName ? { id: idFactory(), userId: creatorName, sessionToken: nanoid(32), avatarId: avatarIds[0], avatarColor: avatarColors[0], joinedAt: createdAt } : null;
       const result = await repository.createRoomAtomically({ operationId: operationId("create-room"), room, creatorPlayer, eventId: `room-created-${idFactory()}` });
-      return { roomCode: result.roomCode, hostToken: result.hostToken, ...(creatorPlayer ? { playerId: creatorPlayer.id, sessionToken: creatorPlayer.sessionToken, userId: creatorPlayer.userId, isGhost: false } : {}) };
+      return { roomCode: result.roomCode, hostToken: result.hostToken, inviteToken, ...(creatorPlayer ? { playerId: creatorPlayer.id, sessionToken: creatorPlayer.sessionToken, userId: creatorPlayer.userId, isGhost: false } : {}) };
     },
-    async recoverHostRoom({ roomCode, password }) {
-      const room = await repository.findRoomByCode(normalizeRoomCode(roomCode));
-      ensure(room, "Room was not found.");
-      ensure(matchesPassword(String(password || ""), room.password_hash), "Room password is incorrect.");
-      const participant = await repository.findPlayerForRecovery({ roomId: room.id, userId: room.host_user_id });
-      return { roomCode: room.room_code, hostToken: room.host_token, ...(participant && !participant.is_kicked ? { playerId: participant.id, sessionToken: participant.session_token, userId: participant.user_id, isGhost: Boolean(participant.is_ghost) } : {}) };
+    async ensureRoomInvite(hostToken, candidateInviteToken = "") {
+      const room = await repository.findRoomByHostToken(hostToken);
+      ensure(room, "Host session is not valid.");
+      const candidateHash = hashRoomInviteToken(candidateInviteToken);
+      if (room.invite_token_hash) return room.invite_token_hash === candidateHash ? String(candidateInviteToken).trim() : null;
+      const inviteToken = candidateHash ? String(candidateInviteToken).trim() : createRoomInviteToken();
+      const stored = await repository.ensureRoomInviteHashAtomically({ hostToken, inviteTokenHash: hashRoomInviteToken(inviteToken) });
+      return stored ? inviteToken : null;
     },
-    async joinRoom({ roomCode, password, userId, isGhost = false, sessionToken = "" }) {
-      const room = await repository.findRoomByCode(normalizeRoomCode(roomCode));
+    async joinRoomByInvite({ inviteToken, userId, isGhost = false, sessionToken = "" }) {
+      const inviteTokenHash = hashRoomInviteToken(inviteToken);
+      ensure(inviteTokenHash, "This invite link is invalid or the room has ended.");
+      const room = await repository.findRoomByInviteTokenHash(inviteTokenHash);
       ensure(room, "Room was not found.");
-      ensure(matchesPassword(String(password || ""), room.password_hash), "Room password is incorrect.");
       const cleanUserId = normalizeUserId(userId);
       ensure(cleanUserId && cleanUserId.toLowerCase() !== "host1234", "Choose a valid player User ID.");
       const currentSnapshot = await repository.getAudienceSnapshot({ roomId: room.id });
@@ -83,6 +73,17 @@ export function createCloudGameService({ repository, now = () => Date.now(), ran
       const player = { id: idFactory(), sessionToken: nanoid(32), ...avatar, joinedAt: now() };
       const result = await repository.joinOrReclaimPlayerAtomically({ operationId: operationId("join-room"), roomId: room.id, existingSessionToken: sessionToken || null, userId: cleanUserId, isGhost: Boolean(isGhost), player });
       return { roomCode: result.roomCode, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: Boolean(result.isGhost) };
+    },
+    async resumePlayer(sessionToken) {
+      const playerRecord = await repository.findPlayerBySessionToken(String(sessionToken || "").trim());
+      ensure(playerRecord && !playerRecord.is_kicked, "Player session is not valid.");
+      const room = await repository.findRoomById(playerRecord.room_id);
+      ensure(room, "Room was not found.");
+      const currentSnapshot = await repository.getAudienceSnapshot({ roomId: room.id });
+      const avatar = avatarFor(currentSnapshot?.players, random);
+      const player = { id: idFactory(), sessionToken: nanoid(32), ...avatar, joinedAt: now() };
+      const result = await repository.joinOrReclaimPlayerAtomically({ operationId: operationId("resume-player"), roomId: room.id, existingSessionToken: playerRecord.session_token, userId: playerRecord.user_id, isGhost: Boolean(playerRecord.is_ghost), player });
+      return { roomCode: result.roomCode, sessionToken: result.sessionToken, playerId: result.playerId, userId: playerRecord.user_id, isGhost: Boolean(result.isGhost) };
     },
     async hostPlayerForSession(hostToken, sessionToken) {
       const room = await repository.findRoomByHostToken(hostToken);

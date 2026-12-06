@@ -3,7 +3,6 @@ import { io } from "socket.io-client";
 
 const baseUrl = process.env.GAME_URL || "http://127.0.0.1:4300";
 const roomCode = `V${Date.now().toString(36).slice(-7)}`.toUpperCase();
-const password = "verify-pass";
 const sockets = [];
 
 function connect() {
@@ -32,18 +31,18 @@ function track(socket, key) { socket.on("roomSnapshot", (view) => views.set(key,
 
 try {
   const host = await connect(); track(host, "host");
-  const created = await emit(host, "createRoom", { roomCode, password });
+  const created = await emit(host, "createRoom", { roomCode });
   const hostToken = created.hostToken;
   views.set("host", created.snapshot);
 
   const players = [];
   for (const userId of ["Asha", "Ben", "Cara"]) {
     const socket = await connect(); const key = userId.toLowerCase(); track(socket, key);
-    const joined = await emit(socket, "joinRoom", { roomCode, password, userId });
+    const joined = await emit(socket, "joinRoomByInvite", { inviteToken: created.inviteToken, userId });
     views.set(key, joined.snapshot); players.push({ socket, key, ...joined });
   }
   const ghost = await connect(); track(ghost, "ghost");
-  const ghostJoin = await emit(ghost, "joinRoom", { roomCode, password, userId: "Ghost", isGhost: true });
+  const ghostJoin = await emit(ghost, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Ghost", isGhost: true });
   views.set("ghost", ghostJoin.snapshot);
 
   for (const player of players) await emit(player.socket, "setReady", { sessionToken: player.sessionToken, isReady: true });

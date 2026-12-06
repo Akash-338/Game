@@ -1,0 +1,9 @@
+.room-invite-menu { position: relative; }
+.room-invite-menu > summary { cursor: pointer; list-style: none; }
+.room-invite-menu > summary::-webkit-details-marker { display: none; }
+.room-invite-popover { background:#fffaf0; border:1px solid rgba(135,78,52,.2); border-radius:14px; box-shadow:0 14px 34px rgba(35,20,14,.28); color:#572f28; display:grid; gap:8px; min-width:230px; padding:14px; position:absolute; right:0; top:calc(100% + 10px); z-index:50; }
+.room-invite-popover strong { font-size:.72rem; letter-spacing:.05em; text-transform:uppercase; }
+.room-invite-popover button { background:#70432a; border:0; border-radius:9px; color:#fffaf0; cursor:pointer; font-weight:800; min-height:37px; padding:8px 10px; }
+.room-invite-popover button:hover,.room-invite-popover button:focus-visible { background:#92513d; outline:2px solid rgba(231,175,66,.7); outline-offset:2px; }
+.room-invite-popover p,.room-invite-popover span { font-size:.72rem; line-height:1.4; margin:0; }
+@media (max-width:680px) { .room-invite-popover { position:fixed; right:12px; top:70px; width:min(290px,calc(100vw - 24px)); } }

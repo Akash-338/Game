@@ -20,7 +20,7 @@ describe("Supabase game repository", () => {
     });
     await repository.createRoomAtomically({
       operationId: "operation-1",
-      room: { id: "room-1", roomCode: "CLOUD1", passwordHash: "hash", hostUserId: "Akash", hostToken: "token", createdAt: 2 },
+      room: { id: "room-1", roomCode: "CLOUD1", inviteTokenHash: "a".repeat(64), hostUserId: "Akash", hostToken: "token", createdAt: 2 },
       creatorPlayer: { id: "player-1", userId: "Akash", sessionToken: "session", avatarId: "Fox", avatarColor: "#D86B4C", joinedAt: 2 },
       eventId: "event-1"
     });
@@ -43,7 +43,8 @@ describe("Supabase game repository", () => {
     await repository.kickPlayerAtomically({ operationId: "operation-11", roomId: "room-1", hostToken: "token", playerId: "player-2", createdAt: 12 });
 
     expect(rpc).toHaveBeenNthCalledWith(1, "word_impostor_seed_pack", expect.objectContaining({ p_pack_id: "animal", p_entries: [{ id: 1, category: "Animal", word: "Tiger", impostorHint: "Stripe" }] }));
-    expect(rpc).toHaveBeenNthCalledWith(2, "word_impostor_create_room", expect.objectContaining({ p_operation_id: "operation-1", p_room_code: "CLOUD1", p_creator_player_id: "player-1" }));
+    expect(rpc).toHaveBeenNthCalledWith(2, "word_impostor_create_room", expect.objectContaining({ p_operation_id: "operation-1", p_room_code: "CLOUD1", p_invite_token_hash: "a".repeat(64), p_creator_player_id: "player-1" }));
+    expect(rpc.mock.calls[1][1]).not.toHaveProperty("p_password_hash");
     expect(rpc).toHaveBeenNthCalledWith(3, "word_impostor_join_or_reclaim_player", expect.objectContaining({ p_operation_id: "operation-2", p_user_id: "Maya", p_new_player_id: "player-2" }));
     expect(rpc).toHaveBeenNthCalledWith(4, "word_impostor_purge_room_session", { p_room_id: "room-1" });
     expect(rpc).toHaveBeenNthCalledWith(5, "word_impostor_start_round", expect.objectContaining({ p_operation_id: "operation-3", p_word_choice_key: "animal:1", p_impostor_player_ids: ["player-1"] }));
@@ -55,5 +56,24 @@ describe("Supabase game repository", () => {
     expect(rpc).toHaveBeenNthCalledWith(11, "word_impostor_post_discussion_message", expect.objectContaining({ p_operation_id: "operation-9", p_message_id: "message-2", p_content: "Public discussion" }));
     expect(rpc).toHaveBeenNthCalledWith(12, "word_impostor_set_ready", expect.objectContaining({ p_operation_id: "operation-10", p_ready: true }));
     expect(rpc).toHaveBeenNthCalledWith(13, "word_impostor_kick_player", expect.objectContaining({ p_operation_id: "operation-11", p_host_token: "token", p_player_id: "player-2" }));
+  });
+
+  test("looks up invite tokens by hash and creates legacy invites through a server-only RPC", async () => {
+    const rpc = vi.fn(async () => ({ data: true, error: null }));
+    const query = { select: vi.fn(), eq: vi.fn(), limit: vi.fn() };
+    query.select.mockReturnValue(query);
+    query.eq.mockReturnValue(query);
+    query.limit.mockResolvedValue({ data: [{ id: "room-1" }], error: null });
+    const repository = createSupabaseGameRepository({
+      url: "https://example.supabase.co",
+      secretKey: "server-only-secret",
+      clientFactory: () => ({ rpc, from: () => query })
+    });
+
+    await repository.findRoomByInviteTokenHash("a".repeat(64));
+    await repository.ensureRoomInviteHashAtomically({ hostToken: "host-token", inviteTokenHash: "b".repeat(64) });
+
+    expect(query.eq).toHaveBeenCalledWith("invite_token_hash", "a".repeat(64));
+    expect(rpc).toHaveBeenCalledWith("word_impostor_ensure_room_invite", { p_host_token: "host-token", p_invite_token_hash: "b".repeat(64) });
   });
 });

@@ -15,7 +15,7 @@ const timestamp = Date.now();
 const room = {
   id: `cloud-check-${nanoid(12)}`,
   roomCode: `T${nanoid(7).toUpperCase()}`,
-  passwordHash: "server-only-test-hash",
+  inviteTokenHash: "a".repeat(64),
   hostUserId: "CloudCheckHost",
   hostToken: nanoid(32),
   createdAt: timestamp

@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS word_packs (
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
   room_code TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
+  password_hash TEXT,
+  invite_token_hash TEXT UNIQUE,
   host_user_id TEXT NOT NULL,
   host_token TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'lobby',

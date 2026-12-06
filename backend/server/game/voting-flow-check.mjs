@@ -8,14 +8,14 @@ fs.rmSync(testDataDirectory, { recursive: true, force: true });
 process.env.WORD_IMPOSTOR_DATA_DIRECTORY = testDataDirectory;
 
 const {
-  abstainDisconnectedVoter, bootstrapPacks, createRoom, endRoom, joinRoom, postDirectMessage, setPresence, setReady, snapshot, startRound, submitHint, submitSkipVote, submitVote, winnerForActiveCounts
+  abstainDisconnectedVoter, bootstrapPacks, createRoom, endRoom, joinRoomByInvite, postDirectMessage, setPresence, setReady, snapshot, startRound, submitHint, submitSkipVote, submitVote, winnerForActiveCounts
 } = await import("./service.js");
 const { default: db, closeDatabase } = await import("./db.js");
 
 try {
   bootstrapPacks();
-  const created = createRoom({ roomCode: "VOTE99", password: "table-pass" });
-  const players = ["Asha", "Ben", "Cara", "Davi", "Esha", "Faru"].map((userId) => joinRoom({ roomCode: "VOTE99", password: "table-pass", userId }));
+  const created = createRoom({ roomCode: "VOTE99" });
+  const players = ["Asha", "Ben", "Cara", "Davi", "Esha", "Faru"].map((userId) => joinRoomByInvite({ inviteToken: created.inviteToken, userId }));
   players.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   startRound(created.hostToken);
   const room = db.prepare("SELECT * FROM rooms WHERE roomCode=?").get("VOTE99");
@@ -79,8 +79,8 @@ try {
 
   assert.equal(winnerForActiveCounts({ impostors: 0, civilians: 0 }), "draw", "An empty active table is always a draw before parity is considered");
 
-  const abstainRoom = createRoom({ roomCode: "ABS99", password: "table-pass" });
-  const abstainers = ["Gita", "Hari", "Ira"].map((userId) => joinRoom({ roomCode: "ABS99", password: "table-pass", userId }));
+  const abstainRoom = createRoom({ roomCode: "ABS99" });
+  const abstainers = ["Gita", "Hari", "Ira"].map((userId) => joinRoomByInvite({ inviteToken: abstainRoom.inviteToken, userId }));
   abstainers.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   startRound(abstainRoom.hostToken);
   for (let cycle = 1; cycle <= 2; cycle += 1) abstainers.forEach((player, index) => submitHint(player.sessionToken, `abstain-${cycle}-${index}`));
@@ -94,8 +94,8 @@ try {
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM votes WHERE roomId=? AND abstained=1").get(abstainRoomRecord.id).count, 1, "The offline player receives exactly one host-recorded abstention");
   endRoom(abstainRoom.hostToken);
 
-  const skipRoom = createRoom({ roomCode: "SKIP99", password: "table-pass" });
-  const skippers = ["Mira", "Nila", "Omar"].map((userId) => joinRoom({ roomCode: "SKIP99", password: "table-pass", userId }));
+  const skipRoom = createRoom({ roomCode: "SKIP99" });
+  const skippers = ["Mira", "Nila", "Omar"].map((userId) => joinRoomByInvite({ inviteToken: skipRoom.inviteToken, userId }));
   skippers.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   startRound(skipRoom.hostToken);
   for (let cycle = 1; cycle <= 2; cycle += 1) skippers.forEach((player, index) => submitHint(player.sessionToken, `skip-${cycle}-${index}`));
@@ -111,8 +111,8 @@ try {
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM votes WHERE roomId=? AND skipped=1").get(skipRoomRecord.id).count, 3, "Every explicit skip is persisted distinctly from an offline abstention");
   endRoom(skipRoom.hostToken);
 
-  const reconnectRoom = createRoom({ roomCode: "REC99", password: "table-pass" });
-  const reconnectors = ["Jaya", "Kiran", "Lina"].map((userId) => joinRoom({ roomCode: "REC99", password: "table-pass", userId }));
+  const reconnectRoom = createRoom({ roomCode: "REC99" });
+  const reconnectors = ["Jaya", "Kiran", "Lina"].map((userId) => joinRoomByInvite({ inviteToken: reconnectRoom.inviteToken, userId }));
   reconnectors.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   startRound(reconnectRoom.hostToken);
   for (let cycle = 1; cycle <= 2; cycle += 1) reconnectors.forEach((player, index) => submitHint(player.sessionToken, `reconnect-${cycle}-${index}`));

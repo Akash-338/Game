@@ -92,7 +92,7 @@ export async function runHostPlayerSocketCheck() {
     await waitForHealth(baseUrl, server);
     const host = await connect(baseUrl); sockets.push(host);
     const roomCode = `HP${Date.now().toString().slice(-7)}`;
-    const created = await request(host, "createRoom", { roomCode, password: "table-pass", hostUserId: "Creator" });
+    const created = await request(host, "createRoom", { roomCode, hostUserId: "Creator" });
     assert.ok(created.hostToken && created.playerId && created.sessionToken, "Creating as a named host returns both host and player credentials.");
     assert.equal(created.snapshot.packs.length > 0, true, "Host mode receives host-only word-pack controls.");
 
@@ -105,8 +105,8 @@ export async function runHostPlayerSocketCheck() {
 
     const second = await connect(baseUrl); sockets.push(second);
     const third = await connect(baseUrl); sockets.push(third);
-    const secondJoin = await request(second, "joinRoom", { roomCode, password: "table-pass", userId: "Second" });
-    const thirdJoin = await request(third, "joinRoom", { roomCode, password: "table-pass", userId: "Third" });
+    const secondJoin = await request(second, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Second" });
+    const thirdJoin = await request(third, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Third" });
     await request(second, "setReady", { sessionToken: secondJoin.sessionToken, isReady: true });
     await request(third, "setReady", { sessionToken: thirdJoin.sessionToken, isReady: true });
 
@@ -124,7 +124,7 @@ export async function runHostPlayerSocketCheck() {
 
     host.disconnect();
     const resumed = await connect(baseUrl); sockets.push(resumed);
-    const resumedHost = await request(resumed, "resumeHost", { hostToken: created.hostToken, sessionToken: created.sessionToken });
+    const resumedHost = await request(resumed, "resumeHost", { hostToken: created.hostToken, sessionToken: created.sessionToken, inviteToken: created.inviteToken });
     assert.equal(resumedHost.playerId, created.playerId, "Host recovery retains the creator's player seat.");
     assert.equal(resumedHost.snapshot.packs.length > 0, true, "Recovered creator defaults to the private host dashboard.");
     const resumedPlayerView = waitForSnapshot(resumed, (snapshot) => snapshot.room.status === "playing" && snapshot.ownRole && snapshot.packs.length === 0, "recovered creator player-safe snapshot");

@@ -13,12 +13,13 @@ const {
   createRoom,
   editHint,
   endRoom,
+  ensureRoomInvite,
   getRoomByHostToken,
-  joinRoom,
+  joinRoomByInvite,
   kickPlayer,
   leaveRoom,
   listPacks,
-  recoverHostRoom,
+  resumePlayer,
   restartSession,
   revealRoles,
   setPresence,
@@ -34,16 +35,16 @@ bootstrapPacks();
 let hostToken;
 
 try {
-  const creatorRoom = createRoom({ roomCode: `H${Date.now().toString(36).slice(-7)}`.toUpperCase(), password: "creator-pass", hostUserId: "Nova" });
+  const creatorRoom = createRoom({ roomCode: `H${Date.now().toString(36).slice(-7)}`.toUpperCase(), hostUserId: "Nova" });
   const creatorRoomRecord = getRoomByHostToken(creatorRoom.hostToken);
   assert.equal(creatorRoomRecord.hostUserId, "Nova", "The room creator retains a named host identity");
   assert.ok(creatorRoom.playerId && creatorRoom.sessionToken, "Creating a room with a name creates a player seat for the host");
   assert.equal(snapshot(creatorRoomRecord.id, { playerId: creatorRoom.playerId }).players.find((player) => player.id === creatorRoom.playerId).userId, "Nova", "The host player seat is visible to normal player snapshots");
-  const recoveredCreator = recoverHostRoom({ roomCode: creatorRoom.roomCode, password: "creator-pass" });
-  assert.equal(recoveredCreator.playerId, creatorRoom.playerId, "Host recovery preserves the creator player seat");
+  assert.equal(ensureRoomInvite(creatorRoom.hostToken, creatorRoom.inviteToken), creatorRoom.inviteToken, "Host recovery validates and preserves the guest invite");
+  assert.equal(resumePlayer(creatorRoom.sessionToken).playerId, creatorRoom.playerId, "A saved player session resumes without a password or a new invite");
   endRoom(creatorRoom.hostToken);
 
-  const legacyRoom = createRoom({ roomCode: `M${Date.now().toString(36).slice(-7)}`.toUpperCase(), password: "legacy-pass" });
+  const legacyRoom = createRoom({ roomCode: `M${Date.now().toString(36).slice(-7)}`.toUpperCase() });
   const legacyRoomRecord = getRoomByHostToken(legacyRoom.hostToken);
   const legacyRoundId = "legacy-combined-round";
   db.prepare("INSERT INTO word_packs (id,packId,name,version,filePath,uploadedAt,isDefault) VALUES (?,?,?,?,?,?,?)").run("legacy-combined-pack", "warm-party-classic", "Warm Party Classic", 5, "retired-combined-pack.json", Date.now(), 1);
@@ -60,11 +61,11 @@ try {
   assert.equal(db.prepare("SELECT packId FROM room_word_packs WHERE roomId=? AND packId=?").get(legacyRoomRecord.id, "warm-party-classic"), undefined);
 
   const departureRoomCode = `L${Date.now().toString(36).slice(-7)}`.toUpperCase();
-  const departureRoom = createRoom({ roomCode: departureRoomCode, password: "leave-pass" });
-  const departurePlayers = ["Leela", "Mohan", "Nisha"].map((userId) => joinRoom({ roomCode: departureRoomCode, password: "leave-pass", userId }));
+  const departureRoom = createRoom({ roomCode: departureRoomCode });
+  const departurePlayers = ["Leela", "Mohan", "Nisha"].map((userId) => joinRoomByInvite({ inviteToken: departureRoom.inviteToken, userId }));
   departurePlayers.forEach((player) => setPresence(player.sessionToken, true));
   setPresence(departurePlayers[0].sessionToken, false);
-  const rejoinedLeela = joinRoom({ roomCode: departureRoomCode, password: "leave-pass", userId: "Leela" });
+  const rejoinedLeela = resumePlayer(departurePlayers[0].sessionToken);
   assert.equal(rejoinedLeela.playerId, departurePlayers[0].playerId, "A normal disconnect remains reconnectable.");
   leaveRoom(departurePlayers[1].sessionToken);
   const departureRoomRecord = getRoomByHostToken(departureRoom.hostToken);
@@ -75,15 +76,14 @@ try {
   endRoom(departureRoom.hostToken);
 
   const roomCode = `N${Date.now().toString(36).slice(-7)}`.toUpperCase();
-  const created = createRoom({ roomCode, password: "table-pass" });
+  const created = createRoom({ roomCode });
   hostToken = created.hostToken;
-  assert.deepEqual(recoverHostRoom({ roomCode: roomCode.toLowerCase(), password: "table-pass" }), { roomCode, hostToken });
-  assert.throws(() => recoverHostRoom({ roomCode, password: "incorrect" }), /Room password is incorrect/);
-  const players = ["Asha", "Ben", "Cara"].map((userId) => joinRoom({ roomCode, password: "table-pass", userId }));
+  assert.equal(ensureRoomInvite(hostToken, created.inviteToken), created.inviteToken, "Host recovery uses the private host token");
+  const players = ["Asha", "Ben", "Cara"].map((userId) => joinRoomByInvite({ inviteToken: created.inviteToken, userId }));
   players.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   kickPlayer(hostToken, players[1].playerId);
   assert.throws(() => setReady(players[1].sessionToken, true), /Player session is not valid/);
-  const rejoinedBen = joinRoom({ roomCode, password: "table-pass", userId: "Ben" });
+  const rejoinedBen = joinRoomByInvite({ inviteToken: created.inviteToken, userId: "Ben" });
   assert.equal(rejoinedBen.playerId, players[1].playerId, "A kicked player must reclaim the existing player record rather than create a duplicate.");
   assert.notEqual(rejoinedBen.sessionToken, players[1].sessionToken, "A kicked player must receive a fresh session token.");
   assert.equal(rejoinedBen.isGhost, false);
@@ -91,7 +91,7 @@ try {
   setReady(rejoinedBen.sessionToken, true);
   players[1] = rejoinedBen;
   setPresence(players[0].sessionToken, false);
-  const rejoinedAsha = joinRoom({ roomCode, password: "table-pass", userId: "Asha" });
+  const rejoinedAsha = joinRoomByInvite({ inviteToken: created.inviteToken, userId: "Asha" });
   assert.deepEqual(rejoinedAsha, { roomCode, sessionToken: players[0].sessionToken, playerId: players[0].playerId, isGhost: false });
   setPresence(rejoinedAsha.sessionToken, true);
 
@@ -103,8 +103,8 @@ try {
   const firstRound = snapshot(room.id, { isHost: true, peek: true });
   assert.equal(firstRound.round.actualWord, undefined, "The host screen must not receive the live secret word");
   assert.equal(firstRound.round.category, undefined, "The host screen must not receive the live category");
-  assert.throws(() => joinRoom({ roomCode, password: "table-pass", userId: "Dara" }), /Join as a Ghost/);
-  const lateGhost = joinRoom({ roomCode, password: "table-pass", userId: "Dara", isGhost: true });
+  assert.throws(() => joinRoomByInvite({ inviteToken: created.inviteToken, userId: "Dara" }), /Join as a Ghost/);
+  const lateGhost = joinRoomByInvite({ inviteToken: created.inviteToken, userId: "Dara", isGhost: true });
   assert.equal(lateGhost.isGhost, true);
   setPresence(lateGhost.sessionToken, true);
 
@@ -156,13 +156,13 @@ try {
   cleanupChecks.forEach(([table, query]) => {
     assert.equal(db.prepare(query).get(roomId).count, 0, `${table} should be removed when the room ends`);
   });
-  const recreated = createRoom({ roomCode, password: "new-table-pass" });
+  const recreated = createRoom({ roomCode });
   assert.equal(recreated.roomCode, roomCode);
   endRoom(recreated.hostToken);
   const staleRoomCode = `S${Date.now().toString(36).slice(-7)}`.toUpperCase();
-  const stale = createRoom({ roomCode: staleRoomCode, password: "stale-pass" });
+  const stale = createRoom({ roomCode: staleRoomCode });
   const staleRoom = getRoomByHostToken(stale.hostToken);
-  const stalePlayers = ["Davi", "Esha", "Faru"].map((userId) => joinRoom({ roomCode: staleRoomCode, password: "stale-pass", userId }));
+  const stalePlayers = ["Davi", "Esha", "Faru"].map((userId) => joinRoomByInvite({ inviteToken: stale.inviteToken, userId }));
   stalePlayers.forEach((player) => { setPresence(player.sessionToken, true); setReady(player.sessionToken, true); });
   startRound(stale.hostToken);
   submitHint(stalePlayers[0].sessionToken, "Fresh");
@@ -171,12 +171,12 @@ try {
   cleanupChecks.forEach(([table, query]) => {
     assert.equal(db.prepare(query).get(staleRoom.id).count, 0, `${table} should be removed by startup cleanup`);
   });
-  const reusedAfterCrash = createRoom({ roomCode: staleRoomCode, password: "reused-after-crash" });
+  const reusedAfterCrash = createRoom({ roomCode: staleRoomCode });
   assert.equal(reusedAfterCrash.roomCode, staleRoomCode, "A stale room ID should be immediately reusable");
   endRoom(reusedAfterCrash.hostToken);
   hostToken = undefined;
 
-  console.log("SERVICE_GAME_FLOW_CHECK numericIds=ok hostRecovery=ok playerRejoin=ok voluntaryDeparture=ok sharedHints=ok hostWordPrivacy=ok hostExit=graceful roomPurge=ok roomReuse=ok noRepeat=ok duplicateHints=ok crashCleanup=ok");
+  console.log("SERVICE_GAME_FLOW_CHECK numericIds=ok hostRecovery=ok inviteJoin=ok playerRejoin=ok voluntaryDeparture=ok sharedHints=ok hostWordPrivacy=ok hostExit=graceful roomPurge=ok roomReuse=ok noRepeat=ok duplicateHints=ok crashCleanup=ok");
 } finally {
   if (hostToken) {
     try { restartSession(hostToken); } catch {}

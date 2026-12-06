@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
@@ -7,6 +6,7 @@ import { wordPackDirectory } from "./db.js";
 import { loadDefaultCategoryPacks } from "./defaultPack.js";
 import { parseTaggedDirectMessage } from "./directMessageModel.js";
 import { selectImpostorIds } from "./impostorSelection.js";
+import { createRoomInviteToken, hashRoomInviteToken } from "./roomInviteToken.js";
 import db from "./repositories/sqliteGameRepositoryRuntime.js";
 
 const avatarIds = ["Fox", "Owl", "Panda", "Otter", "Rabbit", "Cat", "Koala", "Bee", "Frog", "Tiger", "Whale", "Parrot"];
@@ -24,16 +24,6 @@ function publicPlayer(row) {
 }
 function parseList(value) { try { return JSON.parse(value || "[]"); } catch { return []; } }
 function parseJson(value) { try { return JSON.parse(value || "{}"); } catch { return {}; } }
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
-}
-function matchesPassword(password, stored) {
-  const [salt, expected] = stored.split(":");
-  const actual = crypto.scryptSync(password, salt, 64).toString("hex");
-  return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
-}
 function ensure(value, message) { if (!value) throw new Error(message); }
 function code(value) { return String(value || "").trim().toUpperCase(); }
 function token(value) { return String(value || "").trim(); }
@@ -116,33 +106,39 @@ export function entriesForPacks(roomId = null) {
   });
 }
 
-export function createRoom({ roomCode, password, hostUserId = "" }) {
+export function createRoom({ roomCode, hostUserId = "" }) {
   const normalizedCode = code(roomCode);
   ensure(/^[A-Z0-9]{4,12}$/.test(normalizedCode), "Room ID must be 4–12 letters or numbers.");
-  ensure(String(password || "").length >= 4, "Room password needs at least 4 characters.");
   if (db.prepare("SELECT id FROM rooms WHERE roomCode = ?").get(normalizedCode)) throw new Error("That Room ID already exists.");
   const creatorName = String(hostUserId || "").trim();
   ensure(!creatorName || creatorName.length <= 20, "Host display name must be 1–20 characters.");
-  const record = { id: nanoid(), roomCode: normalizedCode, passwordHash: hashPassword(password), hostUserId: creatorName || "Host1234", hostToken: nanoid(32), createdAt: now(), updatedAt: now() };
+  const inviteToken = createRoomInviteToken();
+  const record = { id: nanoid(), roomCode: normalizedCode, passwordHash: "", inviteTokenHash: hashRoomInviteToken(inviteToken), hostUserId: creatorName || "Host1234", hostToken: nanoid(32), createdAt: now(), updatedAt: now() };
   const creatorPlayer = creatorName ? { id: nanoid(), roomId: record.id, userId: creatorName, sessionToken: nanoid(32), avatarId: avatarIds[0], avatarColor: avatarColors[0], isGhost: 0, turnPosition: 0, joinedAt: now() } : null;
   const transaction = db.transaction(() => {
-    db.prepare("INSERT INTO rooms (id,roomCode,passwordHash,hostUserId,hostToken,createdAt,updatedAt) VALUES (@id,@roomCode,@passwordHash,@hostUserId,@hostToken,@createdAt,@updatedAt)").run(record);
+    db.prepare("INSERT INTO rooms (id,roomCode,passwordHash,inviteTokenHash,hostUserId,hostToken,createdAt,updatedAt) VALUES (@id,@roomCode,@passwordHash,@inviteTokenHash,@hostUserId,@hostToken,@createdAt,@updatedAt)").run(record);
     if (creatorPlayer) db.prepare("INSERT INTO players (id,roomId,userId,sessionToken,avatarId,avatarColor,isGhost,turnPosition,joinedAt) VALUES (@id,@roomId,@userId,@sessionToken,@avatarId,@avatarColor,@isGhost,@turnPosition,@joinedAt)").run(creatorPlayer);
     db.prepare("SELECT packId FROM word_packs").all().forEach((pack) => db.prepare("INSERT INTO room_word_packs (roomId,packId,enabled) VALUES (?,?,1)").run(record.id, pack.packId));
     addEvent(record.id, null, "room_created", creatorPlayer ? `${creatorPlayer.userId} opened the table as host and player.` : "The host opened the table.");
   });
   transaction();
-  return { roomCode: record.roomCode, hostToken: record.hostToken, ...(creatorPlayer ? { playerId: creatorPlayer.id, sessionToken: creatorPlayer.sessionToken, userId: creatorPlayer.userId, isGhost: false } : {}) };
+  return { roomCode: record.roomCode, hostToken: record.hostToken, inviteToken, ...(creatorPlayer ? { playerId: creatorPlayer.id, sessionToken: creatorPlayer.sessionToken, userId: creatorPlayer.userId, isGhost: false } : {}) };
 }
-export function recoverHostRoom({ roomCode, password }) {
-  const room = getRoomByCode(roomCode);
-  ensure(room, "Room was not found.");
-  ensure(matchesPassword(String(password || ""), room.passwordHash), "Room password is incorrect.");
-  const creator = db.prepare("SELECT * FROM players WHERE roomId=? AND userId=? AND isKicked=0").get(room.id, room.hostUserId);
-  return { roomCode: room.roomCode, hostToken: room.hostToken, ...(creator ? { playerId: creator.id, sessionToken: creator.sessionToken, userId: creator.userId, isGhost: Boolean(creator.isGhost) } : {}) };
+export function ensureRoomInvite(hostToken, candidateInviteToken = "") {
+  const room = requireHost(hostToken);
+  const candidateHash = hashRoomInviteToken(candidateInviteToken);
+  if (room.inviteTokenHash) return candidateHash === room.inviteTokenHash ? String(candidateInviteToken).trim() : null;
+  const inviteToken = candidateHash ? String(candidateInviteToken).trim() : createRoomInviteToken();
+  const result = db.prepare("UPDATE rooms SET inviteTokenHash=? WHERE id=? AND inviteTokenHash IS NULL").run(hashRoomInviteToken(inviteToken), room.id);
+  return result.changes === 1 ? inviteToken : null;
 }
 export function getRoomByHostToken(hostToken) { return db.prepare("SELECT * FROM rooms WHERE hostToken = ?").get(token(hostToken)); }
 export function getRoomByCode(roomCode) { return db.prepare("SELECT * FROM rooms WHERE roomCode = ?").get(code(roomCode)); }
+export function getRoomByInviteToken(inviteToken) {
+  const inviteTokenHash = hashRoomInviteToken(inviteToken);
+  if (!inviteTokenHash) return undefined;
+  return db.prepare("SELECT * FROM rooms WHERE inviteTokenHash=?").get(inviteTokenHash);
+}
 function roomById(id) { return db.prepare("SELECT * FROM rooms WHERE id = ?").get(id); }
 export function requireHost(hostToken) { const room = getRoomByHostToken(hostToken); ensure(room, "Host session is not valid."); return room; }
 export function hostPlayerForSession(hostToken, sessionToken) {
@@ -153,10 +149,9 @@ export function hostPlayerForSession(hostToken, sessionToken) {
   return player;
 }
 function requirePlayer(sessionToken) { const player = db.prepare("SELECT * FROM players WHERE sessionToken = ?").get(token(sessionToken)); ensure(player && !player.isKicked, "Player session is not valid."); return player; }
-export function joinRoom({ roomCode, password, userId, isGhost = false, sessionToken = "" }) {
-  const room = getRoomByCode(roomCode);
+export function joinRoomByInvite({ inviteToken, userId, isGhost = false, sessionToken = "" }) {
+  const room = getRoomByInviteToken(inviteToken);
   ensure(room, "Room was not found.");
-  ensure(matchesPassword(String(password || ""), room.passwordHash), "Room password is incorrect.");
   const cleanUserId = String(userId || "").trim();
   ensure(cleanUserId && cleanUserId.toLowerCase() !== "host1234", "Choose a valid player User ID.");
   const existing = token(sessionToken) ? db.prepare("SELECT * FROM players WHERE roomId=? AND sessionToken=?").get(room.id, token(sessionToken)) : null;
@@ -181,6 +176,13 @@ export function joinRoom({ roomCode, password, userId, isGhost = false, sessionT
   const player = { id: nanoid(), roomId: room.id, userId: cleanUserId, sessionToken: nanoid(32), avatarId, avatarColor, isGhost: isGhost ? 1 : 0, turnPosition: count, joinedAt: now() };
   db.prepare("INSERT INTO players (id,roomId,userId,sessionToken,avatarId,avatarColor,isGhost,turnPosition,joinedAt) VALUES (@id,@roomId,@userId,@sessionToken,@avatarId,@avatarColor,@isGhost,@turnPosition,@joinedAt)").run(player);
   return { roomCode: room.roomCode, sessionToken: player.sessionToken, playerId: player.id, isGhost: Boolean(player.isGhost) };
+}
+
+export function resumePlayer(sessionToken) {
+  const player = requirePlayer(sessionToken);
+  const room = roomById(player.roomId);
+  ensure(room, "Room was not found.");
+  return { roomCode: room.roomCode, sessionToken: player.sessionToken, playerId: player.id, userId: player.userId, isGhost: Boolean(player.isGhost) };
 }
 
 function activePlayers(roomId) { return db.prepare("SELECT * FROM players WHERE roomId=? AND isGhost=0 AND isKicked=0 ORDER BY turnPosition, joinedAt").all(roomId); }

@@ -4,20 +4,20 @@ This application is a JavaScript and JSX Node.js web application. The laptop hos
 
 ## Start the Game Server
 
-1. Open `C:\Users\aksh0\Desktop\Word_hunt\Word_Imposter` in VS Code.
+1. Open the project folder in VS Code.
 2. Open the integrated terminal in that folder.
 3. Run `npm install` once to download dependencies.
 4. Run `npm run dev` whenever you want to host a session.
 5. Wait until the terminal confirms that the server is running on port `4300`.
 
-The host opens `http://localhost:4300` on the laptop, enters `Host1234`, and creates a room code and room password. A non-host player enters their own User ID and then supplies that room code and password.
+The host opens `http://localhost:4300`, selects **Create**, and chooses a player name and room ID. After the room opens, the host copies the guest invite link and shares it with players. The host also keeps the private host recovery link; anyone with that link can control the room. Players open the guest link and choose a player name. Room access no longer uses passwords or manually entered room codes.
 
 ## Share a VS Code Tunnel with Phones
 
 1. With `npm run dev` running, open the **Ports** panel in VS Code.
 2. Select **Forward a Port** and enter `4300` if VS Code did not discover the port automatically.
 3. Set the forwarded port visibility to the level appropriate for your group. Use the generated forwarding URL only with people you trust, because it exposes the live game on the internet.
-4. Copy the forwarded URL and share it with friends. Each friend opens that same URL in their phone browser.
+4. Copy the forwarded URL and share it with friends. Each friend opens that same URL in their phone browser. Once the page loads, the host creates a room and shares its guest invite link.
 5. Keep the terminal, VS Code session, and laptop awake until the round ends. Closing the terminal or the tunnel disconnects all players.
 
 > Do not share `http://localhost:4300` with phones. On a phone, `localhost` means that phone itself, not the host laptop. Share the VS Code forwarded URL instead.

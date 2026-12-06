@@ -45,11 +45,11 @@ The laptop opens `http://localhost:4300`. Forward port **4300** in VS Code and s
 
 | Situation | Required behaviour |
 |---|---|
-| Host identity | Entering `Host1234` routes directly to the host dashboard. The host creates or recovers a room there. |
-| Player identity | Any other User ID opens the Room ID and Room Password form. The supplied User ID is shown during play. |
-| Join validation | A player must provide the correct room code and password. Duplicate active identities are rejected safely. |
-| Reconnection | A temporarily disconnected player can rejoin with the same User ID, room code, and password without losing the active slot. |
-| Kicked-player return | A kicked player may rejoin the room using the normal credentials flow. |
+| Host identity | The host creates a room with a player name and unique room ID, then receives a reusable guest invite and a private host recovery link. |
+| Player identity | A player opens the guest invite and chooses the player name shown during play. The player may join as a Ghost when the game rules allow it. |
+| Join validation | A guest invite grants access to one room until that room ends. Duplicate active identities are rejected safely. No room password is used. |
+| Reconnection | A temporarily disconnected player resumes through the saved player session token without re-entering room credentials. |
+| Kicked-player return | A kicked player cannot reclaim their seat with the old player session. |
 | Explicit departure | Selecting **Leave Room** is intentional and immediate: the player disappears from all rosters and no longer holds an active slot. This is distinct from a network disconnect. |
 | Navigation | Back controls exist only on safe pre-game entry and join screens; gameplay navigation cannot accidentally abandon an active round. |
 
@@ -143,11 +143,11 @@ Each built-in file has stable numeric entry IDs, a category, actual word, and **
 
 | Event | Required behaviour |
 |---|---|
-| Normal host exit or disconnect | Start a 20-second host recovery period. Players see **Waiting for the Host to Join**. If the host returns with valid room credentials, the game continues. |
+| Normal host exit or disconnect | Start a 20-second host recovery period. Players see **Waiting for the Host to Join**. If the host returns with the private host recovery link, the game continues. |
 | Host fails to return | After the 20-second grace period, terminate the room and purge session data. |
 | Intentional host termination | End the room immediately and purge room credentials, players, rounds, hints, votes, scores, events, and used-word history. The room code is reusable. |
 | Server restart or stale session | Stale disconnected rooms are cleaned during startup; no stale room should block reuse indefinitely. |
-| Host recovery safety | Clue submission pauses while host recovery is active. |
+| Host recovery safety | Clue submission pauses while host recovery is active. The private host recovery link grants room control and must be kept private. |
 | Player departure | Intentional Leave Room removes the player immediately. A passive connection drop preserves the slot for reconnection. |
 
 ## 11. Local SQLite Data Model

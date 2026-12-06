@@ -6,7 +6,7 @@ import { Server } from "socket.io";
 import { createServer as createViteServer } from "vite";
 import {
   abstainDisconnectedVoter, bootstrapPacks, chooseRandomWord, continueRound, createAlert, createRoom, deletePack, editHint, getRoomByCode, getRoomByHostToken, hostPlayerForSession,
-  joinRoom, kickPlayer, leaveRoom, markMemorableClue, nextTurn, postDirectMessage, postDiscussionMessage, removeDiscussionMessage, reorderPlayers, restartSession, endRoom, recoverHostRoom, revealRoles, requireHost, setDiscussionLocked, setPackEnabled, setPresence,
+  ensureRoomInvite, joinRoomByInvite, resumePlayer, kickPlayer, leaveRoom, markMemorableClue, nextTurn, postDirectMessage, postDiscussionMessage, removeDiscussionMessage, reorderPlayers, restartSession, endRoom, revealRoles, requireHost, setDiscussionLocked, setPackEnabled, setPresence,
   setReady, snapshot, startRound, submitHint, submitSkipVote, submitVote, updateSettings, uploadPack
 } from "./game/service.js";
 import { projectRoot, purgeUnfinishedRoomSessions } from "./game/db.js";
@@ -30,7 +30,7 @@ const runtimeSecrets = getWordImpostorRuntimeSecrets();
 const selectedGameRepository = createGameRepository({ runtimeConfig, runtimeSecrets, sqliteRepository: sqliteGameRepository });
 const gameCommandDispatcher = createAsyncGameCommandDispatcher({
   selectedRepository: selectedGameRepository,
-  sqliteCommands: { snapshot, setReady, setPresence, kickPlayer, updateSettings, reorderPlayers, nextTurn, setDiscussionLocked, revealRoles, chooseRandomWord: (hostToken) => chooseRandomWord(hostToken), getRoomByHostToken, startRound, submitHint, submitVote, submitSkipVote, continueRound, postDirectMessage, endRoom, restartSession, postDiscussionMessage, leaveRoom, uploadPack, setPackEnabled, deletePack, abstainDisconnectedVoter, editHint, removeDiscussionMessage, markMemorableClue, createAlert }
+  sqliteCommands: { createRoom, ensureRoomInvite, getRoomByCode, getRoomByHostToken, hostPlayerForSession, joinRoomByInvite, resumePlayer, snapshot, setReady, setPresence, kickPlayer, updateSettings, reorderPlayers, nextTurn, setDiscussionLocked, revealRoles, chooseRandomWord: (hostToken) => chooseRandomWord(hostToken), startRound, submitHint, submitVote, submitSkipVote, continueRound, postDirectMessage, endRoom, restartSession, postDiscussionMessage, leaveRoom, uploadPack, setPackEnabled, deletePack, abstainDisconnectedVoter, editHint, removeDiscussionMessage, markMemorableClue, createAlert }
 });
 const configuredOrigins = String(process.env.CORS_ORIGIN || "").split(",").map((origin) => origin.trim()).filter(Boolean);
 const io = new Server(server, { cors: { origin: configuredOrigins.length ? configuredOrigins : true, credentials: false }, transports: ["websocket"] });
@@ -105,6 +105,26 @@ function bindHost(socket, hostToken, participant = null) {
   if (pendingHostReturn) io.to(`room:${room.id}`).emit("hostReconnected");
   return room;
 }
+async function attachPlayerConnection(socket, result) {
+  const room = await gameCommandDispatcher.getRoomByCode(result.roomCode);
+  if (!room) throw new Error("Room was not found.");
+  for (const candidate of io.sockets.sockets.values()) {
+    if (candidate.id !== socket.id && candidate.data.sessionToken === result.sessionToken) {
+      candidate.leave(`room:${room.id}`);
+      candidate.data = {};
+    }
+  }
+  socket.data = { roomId: room.id, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: result.isGhost, isHost: false };
+  socket.join(`room:${room.id}`);
+  if (gameCommandDispatcher.isCloud) await gameCommandDispatcher.setPresence({ sessionToken: result.sessionToken, connected: true });
+  else setPresence(result.sessionToken, true);
+  if (gameCommandDispatcher.isCloud) {
+    await emitCloudRoom(room.id);
+    return { ...result, snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: result.isGhost }) };
+  }
+  emitRoom(room.id);
+  return { ...result, snapshot: snapshot(room.id, { playerId: result.playerId, isGhost: result.isGhost }) };
+}
 async function bindCloudHost(socket, hostToken, participant, room) {
   const pendingHostReturn = cancelHostExit(hostToken);
   socket.data = { roomId: room.id, isHost: true, hostToken, peek: false, viewMode: "host", playerId: participant?.id || null, sessionToken: participant?.sessionToken || null, isGhost: Boolean(participant?.isGhost) };
@@ -118,17 +138,19 @@ io.on("connection", (socket) => {
     if (!gameCommandDispatcher.isCloud) { const result = createRoom(payload || {}); const participant = result.sessionToken ? hostPlayerForSession(result.hostToken, result.sessionToken) : null; bindHost(socket, result.hostToken, participant); emitRoom(socket.data.roomId); ack?.({ ok: true, ...result, snapshot: snapshot(socket.data.roomId, { isHost: true }) }); return; }
     const result = await gameCommandDispatcher.createRoom(payload || {}); const participant = result.sessionToken ? await gameCommandDispatcher.hostPlayerForSession(result.hostToken, result.sessionToken) : null; const room = await gameCommandDispatcher.getRoomByHostToken(result.hostToken); await bindCloudHost(socket, result.hostToken, participant, room); await emitCloudRoom(room.id); ack?.({ ok: true, ...result, snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, hostToken: result.hostToken, isHost: true }) });
   } catch (error) { ackError(ack, error); } });
-  socket.on("resumeHost", async ({ hostToken, sessionToken }, ack) => { try {
-    if (!gameCommandDispatcher.isCloud) { const participant = sessionToken ? hostPlayerForSession(hostToken, sessionToken) : null; const room = bindHost(socket, hostToken, participant); ack?.({ ok: true, roomCode: room.roomCode, ...(participant ? { playerId: participant.id, sessionToken: participant.sessionToken, userId: participant.userId, isGhost: Boolean(participant.isGhost) } : {}), snapshot: snapshot(room.id, { isHost: true }) }); return; }
-    const participant = sessionToken ? await gameCommandDispatcher.hostPlayerForSession(hostToken, sessionToken) : null; const room = await gameCommandDispatcher.getRoomByHostToken(hostToken); if (!room) throw new Error("Host session is not valid."); await bindCloudHost(socket, hostToken, participant, room); ack?.({ ok: true, roomCode: room.room_code, ...(participant ? { playerId: participant.id, sessionToken: participant.sessionToken, userId: participant.userId, isGhost: Boolean(participant.isGhost) } : {}), snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, hostToken, isHost: true }) });
+  socket.on("resumeHost", async ({ hostToken, sessionToken, inviteToken }, ack) => { try {
+    const resolvedInviteToken = await gameCommandDispatcher.ensureRoomInvite(hostToken, inviteToken);
+    if (!resolvedInviteToken) throw new Error("Guest invite is unavailable. Open the original private host recovery link.");
+    if (!gameCommandDispatcher.isCloud) { const participant = sessionToken ? hostPlayerForSession(hostToken, sessionToken) : null; const room = bindHost(socket, hostToken, participant); ack?.({ ok: true, roomCode: room.roomCode, inviteToken: resolvedInviteToken, ...(participant ? { playerId: participant.id, sessionToken: participant.sessionToken, userId: participant.userId, isGhost: Boolean(participant.isGhost) } : {}), snapshot: snapshot(room.id, { isHost: true }) }); return; }
+    const participant = sessionToken ? await gameCommandDispatcher.hostPlayerForSession(hostToken, sessionToken) : null; const room = await gameCommandDispatcher.getRoomByHostToken(hostToken); if (!room) throw new Error("Host session is not valid."); await bindCloudHost(socket, hostToken, participant, room); ack?.({ ok: true, roomCode: room.room_code, inviteToken: resolvedInviteToken, ...(participant ? { playerId: participant.id, sessionToken: participant.sessionToken, userId: participant.userId, isGhost: Boolean(participant.isGhost) } : {}), snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, hostToken, isHost: true }) });
   } catch (error) { ackError(ack, error); } });
-  socket.on("recoverHost", async (payload, ack) => { try {
-    if (!gameCommandDispatcher.isCloud) { const result = recoverHostRoom(payload || {}); const participant = result.sessionToken ? hostPlayerForSession(result.hostToken, result.sessionToken) : null; const room = bindHost(socket, result.hostToken, participant); emitRoom(room.id); ack?.({ ok: true, ...result, snapshot: snapshot(room.id, { isHost: true }) }); return; }
-    const result = await gameCommandDispatcher.recoverHostRoom(payload || {}); const participant = result.sessionToken ? await gameCommandDispatcher.hostPlayerForSession(result.hostToken, result.sessionToken) : null; const room = await gameCommandDispatcher.getRoomByHostToken(result.hostToken); await bindCloudHost(socket, result.hostToken, participant, room); await emitCloudRoom(room.id); ack?.({ ok: true, ...result, snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, hostToken: result.hostToken, isHost: true }) });
+  socket.on("joinRoomByInvite", async (payload, ack) => { try {
+    const result = await gameCommandDispatcher.joinRoomByInvite(payload || {});
+    ack?.({ ok: true, ...(await attachPlayerConnection(socket, result)) });
   } catch (error) { ackError(ack, error); } });
-  socket.on("joinRoom", async (payload, ack) => { try {
-    if (!gameCommandDispatcher.isCloud) { const result = joinRoom(payload || {}); const room = getRoomByCode(result.roomCode); for (const candidate of io.sockets.sockets.values()) if (candidate.id !== socket.id && candidate.data.sessionToken === result.sessionToken) { candidate.leave(`room:${room.id}`); candidate.data = {}; } socket.data = { roomId: room.id, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: result.isGhost, isHost: false }; socket.join(`room:${room.id}`); setPresence(result.sessionToken, true); emitRoom(room.id); ack?.({ ok: true, ...result, snapshot: snapshot(room.id, { playerId: result.playerId, isGhost: result.isGhost }) }); return; }
-    const result = await gameCommandDispatcher.joinRoom(payload || {}); const room = await gameCommandDispatcher.getRoomByCode(result.roomCode); for (const candidate of io.sockets.sockets.values()) if (candidate.id !== socket.id && candidate.data.sessionToken === result.sessionToken) { candidate.leave(`room:${room.id}`); candidate.data = {}; } socket.data = { roomId: room.id, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: result.isGhost, isHost: false }; socket.join(`room:${room.id}`); await gameCommandDispatcher.setPresence({ sessionToken: result.sessionToken, connected: true }); await emitCloudRoom(room.id); ack?.({ ok: true, ...result, snapshot: await gameCommandDispatcher.getAudienceSnapshot({ roomId: room.id, sessionToken: result.sessionToken, playerId: result.playerId, isGhost: result.isGhost }) });
+  socket.on("resumePlayer", async ({ sessionToken }, ack) => { try {
+    const result = await gameCommandDispatcher.resumePlayer(sessionToken);
+    ack?.({ ok: true, ...(await attachPlayerConnection(socket, result)) });
   } catch (error) { ackError(ack, error); } });
   socket.on("setHostViewMode", async ({ hostToken, mode }, ack) => { try { if (!socket.data.isHost || socket.data.hostToken !== hostToken) throw new Error("Host session is not valid."); const nextMode = mode === "player" ? "player" : "host"; if (nextMode === "player" && !socket.data.playerId) throw new Error("This host room was created without a player identity."); socket.data.viewMode = nextMode; socket.data.peek = false; await emitAuthoritativeRoom(socket.data.roomId); ack?.({ ok: true, mode: nextMode }); } catch (error) { ackError(ack, error); } });
   socket.on("leaveRoom", async ({ sessionToken }, ack) => { try { if (!socket.data.sessionToken || socket.data.sessionToken !== sessionToken) throw new Error("Player session is not valid."); const event = await gameCommandDispatcher.leaveRoom(sessionToken); socket.leave(`room:${event.roomId}`); socket.data = {}; await emitAuthoritativeRoom(event.roomId); const tally = event.tally || event; if (tally.result === "runoff") io.to(`room:${event.roomId}`).emit("runoffOpened"); if (tally.result === "finished") io.to(`room:${event.roomId}`).emit("rolesRevealed"); if (["eliminated", "finished", "stalemate"].includes(tally.result)) io.to(`room:${event.roomId}`).emit("voteResolved", { result: tally.result, winner: tally.winner || null, eliminated: tally.eliminated || [] }); ack?.({ ok: true, result: tally.result }); } catch (error) { ackError(ack, error); } });

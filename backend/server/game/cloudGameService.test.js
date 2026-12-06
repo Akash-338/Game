@@ -1,16 +1,20 @@
 import { describe, expect, test, vi } from "vitest";
 import { createCloudGameService } from "./cloudGameService.js";
+import { hashRoomInviteToken } from "./roomInviteToken.js";
 
 function buildRepository(overrides = {}) {
   return {
     createRoomAtomically: vi.fn().mockImplementation(({ room }) => Promise.resolve({ roomCode: room.roomCode, hostToken: room.hostToken })),
-    findRoomByCode: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", password_hash: "", host_user_id: "Maya", host_token: "host-1", status: "lobby" }),
-    findRoomByHostToken: vi.fn().mockResolvedValue({ id: "room-1", host_token: "host-1" }),
+    findRoomByCode: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", invite_token_hash: "", host_user_id: "Maya", host_token: "host-1", status: "lobby" }),
+    findRoomById: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1" }),
+    findRoomByHostToken: vi.fn().mockImplementation((hostToken) => Promise.resolve(hostToken === "host-1" ? { id: "room-1", invite_token_hash: "", host_token: "host-1" } : null)),
+    findRoomByInviteTokenHash: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", invite_token_hash: "" }),
     findPlayerForRecovery: vi.fn().mockResolvedValue({ id: "player-1", user_id: "Maya", session_token: "creator-session", is_ghost: false, is_kicked: false }),
     findPlayerBySessionToken: vi.fn().mockResolvedValue({ id: "player-1", room_id: "room-1", user_id: "Maya", session_token: "creator-session", is_ghost: false, is_kicked: false }),
     findWordPackEntryByChoice: vi.fn().mockResolvedValue({ pack_id: "animal", entry_id: 1, category: "Animal", word: "Tiger", impostor_hint: "Stripes" }),
     getAudienceSnapshot: vi.fn().mockResolvedValue({ players: [{ avatarId: "Fox" }] }),
     joinOrReclaimPlayerAtomically: vi.fn().mockResolvedValue({ roomCode: "TABLE1", sessionToken: "joined-session", playerId: "player-2", isGhost: false }),
+    ensureRoomInviteHashAtomically: vi.fn().mockResolvedValue(true),
     startRoundAtomically: vi.fn().mockResolvedValue({ roomId: "room-1", roundId: "round-1" }),
     submitHintAtomically: vi.fn().mockResolvedValue({ roomId: "room-1", voteOpened: false }),
     castVoteAtomically: vi.fn().mockResolvedValue({ roomId: "room-1", allVoted: true }),
@@ -34,48 +38,53 @@ function buildRepository(overrides = {}) {
 }
 
 describe("cloud game service", () => {
-  test("creates a server-hashed room and optional host player through the atomic repository call", async () => {
+  test("creates a passwordless room with a hashed invite and optional host player", async () => {
     const repository = buildRepository();
     const service = createCloudGameService({ repository, now: () => 100, random: () => 0, idFactory: (() => { let index = 0; return () => `id-${++index}`; })() });
-    const result = await service.createRoom({ roomCode: "table1", password: "secret", hostUserId: "Maya" });
+    const result = await service.createRoom({ roomCode: "table1", hostUserId: "Maya" });
 
     expect(result).toMatchObject({ roomCode: "TABLE1", playerId: "id-2", userId: "Maya", isGhost: false });
+    expect(result.inviteToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const input = repository.createRoomAtomically.mock.calls[0][0];
-    expect(input.room.passwordHash).not.toContain("secret");
+    expect(input.room).not.toHaveProperty("passwordHash");
+    expect(input.room.inviteTokenHash).toBe(hashRoomInviteToken(result.inviteToken));
+    expect(JSON.stringify(input)).not.toContain(result.inviteToken);
     expect(input.creatorPlayer).toMatchObject({ id: "id-2", userId: "Maya", avatarId: "Fox" });
   });
 
-  test("joins through password-verified room lookup and never trusts client-supplied room identity", async () => {
-    const password = "secret";
-    const creationRepository = buildRepository();
-    const creator = createCloudGameService({ repository: creationRepository, idFactory: (() => { let index = 0; return () => `create-${++index}`; })() });
-    await creator.createRoom({ roomCode: "table1", password, hostUserId: "Maya" });
-    const storedHash = creationRepository.createRoomAtomically.mock.calls[0][0].room.passwordHash;
-    const repository = buildRepository({ findRoomByCode: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", password_hash: storedHash }) });
+  test("joins only through a valid invite token and ignores client room identity", async () => {
+    const inviteToken = "A".repeat(43);
+    const repository = buildRepository({ findRoomByInviteTokenHash: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", invite_token_hash: hashRoomInviteToken(inviteToken) }) });
     const joiner = createCloudGameService({ repository, now: () => 200, random: () => 0, idFactory: (() => { let index = 0; return () => `join-${++index}`; })() });
 
-    await expect(joiner.joinRoom({ roomCode: "table1", password, userId: "Akash" })).resolves.toEqual({ roomCode: "TABLE1", sessionToken: "joined-session", playerId: "player-2", isGhost: false });
+    await expect(joiner.joinRoomByInvite({ inviteToken, roomCode: "UNTRUSTED", userId: "Akash" })).resolves.toEqual({ roomCode: "TABLE1", sessionToken: "joined-session", playerId: "player-2", isGhost: false });
     expect(repository.joinOrReclaimPlayerAtomically).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room-1", userId: "Akash", isGhost: false, player: expect.objectContaining({ id: "join-1", avatarId: "Owl" }) }));
-    await expect(joiner.joinRoom({ roomCode: "table1", password: "incorrect", userId: "Akash" })).rejects.toThrow("Room password is incorrect.");
+    await expect(joiner.joinRoomByInvite({ inviteToken: "bad", userId: "Akash" })).rejects.toThrow("invite link is invalid");
   });
 
-  test("recovers host credentials only after password verification and requests privacy-safe snapshots", async () => {
-    const password = "secret";
-    const creationRepository = buildRepository();
-    const creator = createCloudGameService({ repository: creationRepository, idFactory: (() => { let index = 0; return () => `recover-${++index}`; })() });
-    await creator.createRoom({ roomCode: "table1", password, hostUserId: "Maya" });
-    const storedHash = creationRepository.createRoomAtomically.mock.calls[0][0].room.passwordHash;
-    const repository = buildRepository({
-      findRoomByCode: vi.fn().mockResolvedValue({ id: "room-1", room_code: "TABLE1", password_hash: storedHash, host_user_id: "Maya", host_token: "host-1" })
-    });
+  test("recovers and provisions the stable invite only with the host token", async () => {
+    const inviteToken = "B".repeat(43);
+    const room = { id: "room-1", invite_token_hash: "", host_token: "host-1" };
+    const repository = buildRepository({ findRoomByHostToken: vi.fn().mockImplementation((hostToken) => Promise.resolve(hostToken === "host-1" ? room : null)) });
     const service = createCloudGameService({ repository });
 
-    await expect(service.recoverHostRoom({ roomCode: "table1", password })).resolves.toEqual({ roomCode: "TABLE1", hostToken: "host-1", playerId: "player-1", sessionToken: "creator-session", userId: "Maya", isGhost: false });
-    await expect(service.recoverHostRoom({ roomCode: "table1", password: "wrong" })).rejects.toThrow("Room password is incorrect.");
+    await expect(service.ensureRoomInvite("host-1", inviteToken)).resolves.toBe(inviteToken);
+    expect(repository.ensureRoomInviteHashAtomically).toHaveBeenCalledWith({ hostToken: "host-1", inviteTokenHash: hashRoomInviteToken(inviteToken) });
+    room.invite_token_hash = hashRoomInviteToken(inviteToken);
+    await expect(service.ensureRoomInvite("host-1", inviteToken)).resolves.toBe(inviteToken);
+    await expect(service.ensureRoomInvite("wrong-host", inviteToken)).rejects.toThrow("Host session is not valid.");
     await service.snapshot("room-1", { isHost: true, hostToken: "host-1", peek: true });
     await service.snapshot("room-1", { sessionToken: "player-session", playerId: "player-2", isGhost: false });
     expect(repository.getAudienceSnapshot).toHaveBeenNthCalledWith(1, { roomId: "room-1", sessionToken: null, hostToken: "host-1", peek: true, playerId: null, isGhost: false });
     expect(repository.getAudienceSnapshot).toHaveBeenNthCalledWith(2, { roomId: "room-1", sessionToken: "player-session", hostToken: null, peek: false, playerId: "player-2", isGhost: false });
+  });
+
+  test("resumes a saved player session without requiring a guest invite", async () => {
+    const repository = buildRepository();
+    const service = createCloudGameService({ repository, now: () => 250, random: () => 0, idFactory: () => "resume-player" });
+
+    await expect(service.resumePlayer("creator-session")).resolves.toEqual({ roomCode: "TABLE1", sessionToken: "joined-session", playerId: "player-2", userId: "Maya", isGhost: false });
+    expect(repository.joinOrReclaimPlayerAtomically).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room-1", existingSessionToken: "creator-session", userId: "Maya", isGhost: false }));
   });
 
   test("uses existing locked RPCs for cloud round, clue, vote, tally, and continuation commands", async () => {

@@ -24,12 +24,14 @@ const cloudPackControlsMigration = fs.readFileSync(path.join(root, "migrations/0
 const cloudPackDeleteFixMigration = fs.readFileSync(path.join(root, "migrations/018_fix_cloud_word_pack_delete_rpc.sql"), "utf8");
 const cloudModerationMigration = fs.readFileSync(path.join(root, "migrations/019_cloud_moderation_and_alerts_rpcs.sql"), "utf8");
 const cloudAbstentionFixMigration = fs.readFileSync(path.join(root, "migrations/020_fix_cloud_abstention_vote_stage.sql"), "utf8");
+const passwordlessInviteMigration = fs.readFileSync(path.join(root, "migrations/021_passwordless_room_invites.sql"), "utf8");
 const requiredTables = ["rooms", "players", "rounds", "hint_entries", "votes", "direct_messages", "player_scores", "score_events"];
 
 requiredTables.forEach((table) => assert.match(migration, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`)));
 assert.match(migration, /CREATE INDEX IF NOT EXISTS direct_messages_recipient_created_idx/);
 assert.match(migration, /CHECK \(NOT \(abstained AND skipped\)\)/);
 assert.match(migration, /JSONB NOT NULL DEFAULT '\[\]'::jsonb/);
+assert.match(migration, /invite_token_hash TEXT UNIQUE/);
 assert.match(rlsMigration, /ALTER TABLE public.direct_messages ENABLE ROW LEVEL SECURITY/);
 assert.match(rlsMigration, /REVOKE ALL ON TABLE public.votes FROM anon, authenticated/);
 assert.match(indexMigration, /CREATE INDEX IF NOT EXISTS direct_messages_room_created_idx/);
@@ -77,4 +79,9 @@ assert.match(cloudPackDeleteFixMigration, /DELETE FROM public\.word_packs WHERE 
 ["word_impostor_abstain_disconnected_voter", "word_impostor_edit_hint", "word_impostor_remove_discussion_message", "word_impostor_mark_memorable_clue", "word_impostor_create_alert"].forEach((functionName) => assert.match(cloudModerationMigration, new RegExp(`CREATE OR REPLACE FUNCTION public\\.${functionName}`)));
 assert.match(cloudModerationMigration, /REVOKE ALL ON FUNCTION public\.word_impostor_abstain_disconnected_voter/);
 assert.match(cloudAbstentionFixMigration, /v_stage:=v_room\.vote_number\*10\+CASE WHEN v_room\.game_phase='runoff' THEN 1 ELSE 0 END/);
-console.log("POSTGRES_SCHEMA_CHECK tables=ok packs=ok idempotency=ok rpc=ok lifecycle=ok leave=ok round=ok hints=ok ballot=ok tally=ok continue=ok privateMessages=ok discussion=ok lobbyControls=ok presence=ok hostControls=ok packControls=ok packDeleteFix=ok moderation=ok abstentionStageFix=ok privacy=ok voting=ok scores=ok rls=ok indexes=ok");
+assert.match(passwordlessInviteMigration, /ALTER TABLE public\.rooms ALTER COLUMN password_hash DROP NOT NULL/);
+assert.match(passwordlessInviteMigration, /CREATE UNIQUE INDEX IF NOT EXISTS rooms_invite_token_hash_idx/);
+assert.match(passwordlessInviteMigration, /CREATE OR REPLACE FUNCTION public\.word_impostor_ensure_room_invite/);
+assert.match(passwordlessInviteMigration, /REVOKE ALL ON FUNCTION public\.word_impostor_ensure_room_invite/);
+assert.match(passwordlessInviteMigration, /p_invite_token_hash/);
+console.log("POSTGRES_SCHEMA_CHECK tables=ok packs=ok idempotency=ok rpc=ok lifecycle=ok leave=ok round=ok hints=ok ballot=ok tally=ok continue=ok privateMessages=ok discussion=ok lobbyControls=ok presence=ok hostControls=ok packControls=ok packDeleteFix=ok moderation=ok abstentionStageFix=ok passwordlessInvites=ok privacy=ok voting=ok scores=ok rls=ok indexes=ok");

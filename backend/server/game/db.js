@@ -33,7 +33,7 @@ const db = {
 };
 db.exec(`
 CREATE TABLE IF NOT EXISTS rooms (
-  id TEXT PRIMARY KEY, roomCode TEXT NOT NULL UNIQUE, passwordHash TEXT NOT NULL,
+  id TEXT PRIMARY KEY, roomCode TEXT NOT NULL UNIQUE, passwordHash TEXT NOT NULL DEFAULT '', inviteTokenHash TEXT UNIQUE,
   hostUserId TEXT NOT NULL, hostToken TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'lobby',
   impostorCount INTEGER NOT NULL DEFAULT 1, showCategoryToImpostor INTEGER NOT NULL DEFAULT 1,
   showHintToImpostor INTEGER NOT NULL DEFAULT 1, selectedCategories TEXT NOT NULL DEFAULT '[]',
@@ -96,8 +96,11 @@ addColumn("rooms", "voteCandidates TEXT NOT NULL DEFAULT '[]'");
 addColumn("rooms", "voteOpenedAt INTEGER");
 addColumn("rooms", "winner TEXT");
 addColumn("rooms", "discussionLocked INTEGER NOT NULL DEFAULT 0");
+addColumn("rooms", "inviteTokenHash TEXT");
 addColumn("rounds", "finishedAt INTEGER");
 addColumn("hint_entries", "memorable INTEGER NOT NULL DEFAULT 0");
+rawDatabase.exec("CREATE UNIQUE INDEX IF NOT EXISTS rooms_invite_token_hash_idx ON rooms(inviteTokenHash) WHERE inviteTokenHash IS NOT NULL;");
+rawDatabase.exec("UPDATE rooms SET passwordHash='' WHERE passwordHash<>'';");
 
 rawDatabase.exec(`
 CREATE TABLE IF NOT EXISTS room_word_packs (

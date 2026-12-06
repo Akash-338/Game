@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 
 const gameDirectory = path.dirname(fileURLToPath(import.meta.url));
 
-test("restores a host session with the correct room password and rejects a wrong one", () => {
+test("restores a passwordless host session and provisions its room invite", () => {
   const output = execFileSync(process.execPath, ["service.numeric-check.mjs"], {
     cwd: gameDirectory,
     encoding: "utf8",

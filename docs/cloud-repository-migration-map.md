@@ -8,15 +8,15 @@ This document maps the current synchronous SQLite authority in `server/game/serv
 
 The existing service reads and writes through Node’s synchronous SQLite API. Supabase’s server Data API is asynchronous, so a direct one-for-one replacement of `db.prepare()` is not safe or practical. The service must therefore move gradually to an explicit asynchronous repository contract, and every multi-table state change must execute in a PostgreSQL RPC transaction rather than as a sequence of independent Data API calls.
 
-The game stores secret roles, private messages, password hashes, host tokens, and session tokens. Repository methods are server-only. Browser clients continue to receive only the existing audience-filtered snapshots; neither Supabase credentials nor raw rows may cross the Socket.IO boundary.
+The game stores secret roles, private messages, guest invite token hashes, host tokens, and player session tokens. Repository methods are server-only. Browser clients continue to receive only the existing audience-filtered snapshots; neither Supabase credentials nor raw rows may cross the Socket.IO boundary. Raw guest invite tokens are only returned to the host that creates or recovers the room.
 
 ## Current SQLite Responsibility Map
 
 | Domain | Current service operations | Read/write characteristics | Cloud migration requirement |
 | --- | --- | --- | --- |
 | Word packs | `registerPack`, `bootstrapPacks`, `listPacks`, `entriesForPacks`, pack enable/delete/upload | Local JSON files plus `word_packs` and `room_word_packs` records | Seed the six built-in category packs as DB records; retain server-side custom-pack storage policy before enabling uploads in cloud mode. |
-| Room identity | `createRoom`, `recoverHostRoom`, host/player session lookup | Room, creator player, enabled packs, event created atomically | One RPC with room-code uniqueness handling and creator-seat creation. |
-| Player lifecycle | `joinRoom`, `setReady`, `setPresence`, `leaveRoom`, `reorderPlayers`, `kickPlayer` | Roster changes can alter clue/vote completion and winner state | Lock the room row in every conflicting lifecycle RPC and make reconnect/rejoin idempotent. |
+| Room identity | `createRoom`, `ensureRoomInvite`, host/player session lookup | Room, invite hash, creator player, enabled packs, event created atomically | One RPC creates a room and its hashed guest invite; a server-only RPC provisions an invite for legacy rooms. |
+| Player lifecycle | `joinRoomByInvite`, `resumePlayer`, `setReady`, `setPresence`, `leaveRoom`, `reorderPlayers`, `kickPlayer` | Roster changes can alter clue/vote completion and winner state | Lock the room row in every conflicting lifecycle RPC and make session-based resume idempotent. |
 | Read snapshots | `snapshot`, player/round/event/score/message helper queries | Audience-filtered aggregate read | Add a server-only aggregate read method that fetches scoped data without role or direct-message leakage. |
 | Round start | `availableWords`, `chooseRandomWord`, `startRound` | Selects a word, writes round and used-word record, assigns roles, initializes scores and phase | One transactional RPC with room lock, no-repeat constraint, deterministic input IDs, and an idempotency key. |
 | Clue flow | `submitHint`, `editHint`, `nextTurn`, `resumeClues` | Checks turn, uniqueness, cycle completion, then may open vote | One RPC for submit-and-advance that serializes the room and returns the resulting phase. |

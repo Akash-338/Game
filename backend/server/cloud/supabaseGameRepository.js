@@ -60,17 +60,33 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
     async findRoomByCode(roomCode) {
       return selectOne(
         "rooms",
-        "id,room_code,password_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
+        "id,room_code,invite_token_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
         "room_code",
         roomCode
+      );
+    },
+    async findRoomById(roomId) {
+      return selectOne(
+        "rooms",
+        "id,room_code,invite_token_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
+        "id",
+        roomId
       );
     },
     async findRoomByHostToken(hostToken) {
       return selectOne(
         "rooms",
-        "id,room_code,password_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
+        "id,room_code,invite_token_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
         "host_token",
         hostToken
+      );
+    },
+    async findRoomByInviteTokenHash(inviteTokenHash) {
+      return selectOne(
+        "rooms",
+        "id,room_code,invite_token_hash,host_user_id,host_token,status,game_phase,impostor_count,created_at,updated_at",
+        "invite_token_hash",
+        inviteTokenHash
       );
     },
     async findPlayerForRecovery({ roomId, userId }) {
@@ -231,7 +247,7 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
         p_operation_id: operationId,
         p_room_id: room.id,
         p_room_code: room.roomCode,
-        p_password_hash: room.passwordHash,
+        p_invite_token_hash: room.inviteTokenHash,
         p_host_user_id: room.hostUserId,
         p_host_token: room.hostToken,
         p_created_at: room.createdAt,
@@ -242,6 +258,12 @@ export function createSupabaseGameRepository({ url, secretKey, clientFactory = c
         p_creator_avatar_color: creatorPlayer?.avatarColor || null,
         p_creator_joined_at: creatorPlayer?.joinedAt || null,
         p_event_id: eventId
+      });
+    },
+    async ensureRoomInviteHashAtomically({ hostToken, inviteTokenHash }) {
+      return callRpc("word_impostor_ensure_room_invite", {
+        p_host_token: hostToken,
+        p_invite_token_hash: inviteTokenHash
       });
     },
     async joinOrReclaimPlayerAtomically({ operationId, roomId, existingSessionToken = null, userId, isGhost, player }) {

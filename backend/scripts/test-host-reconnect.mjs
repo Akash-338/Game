@@ -46,16 +46,16 @@ let exitCode = 0;
 try {
   await waitForServer();
   const host = await connect();
-  const created = await emitAck(host, "createRoom", { roomCode, password: "recover-pass" });
+  const created = await emitAck(host, "createRoom", { roomCode });
   assert.equal(created.ok, true);
 
   const player = await connect();
-  const joined = await emitAck(player, "joinRoom", { roomCode, password: "recover-pass", userId: "Asha" });
+  const joined = await emitAck(player, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Asha" });
   assert.equal(joined.ok, true);
   const teammateOne = await connect();
-  const joinedTeammateOne = await emitAck(teammateOne, "joinRoom", { roomCode, password: "recover-pass", userId: "Beni" });
+  const joinedTeammateOne = await emitAck(teammateOne, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Beni" });
   const teammateTwo = await connect();
-  const joinedTeammateTwo = await emitAck(teammateTwo, "joinRoom", { roomCode, password: "recover-pass", userId: "Cara" });
+  const joinedTeammateTwo = await emitAck(teammateTwo, "joinRoomByInvite", { inviteToken: created.inviteToken, userId: "Cara" });
   for (const teammate of [joined, joinedTeammateOne, joinedTeammateTwo]) {
     const socket = teammate.playerId === joined.playerId ? player : teammate.playerId === joinedTeammateOne.playerId ? teammateOne : teammateTwo;
     assert.equal((await emitAck(socket, "setReady", { sessionToken: teammate.sessionToken, isReady: true })).ok, true);
@@ -72,7 +72,7 @@ try {
 
   const recoveredHost = await connect();
   const reconnected = onceEvent(player, "hostReconnected");
-  const recovered = await emitAck(recoveredHost, "recoverHost", { roomCode, password: "recover-pass" });
+  const recovered = await emitAck(recoveredHost, "resumeHost", { hostToken: created.hostToken, inviteToken: created.inviteToken });
   assert.equal(recovered.ok, true);
   await reconnected;
   assert.equal((await emitAck(player, "submitHint", { sessionToken: joined.sessionToken, content: "Recovered" })).ok, true);
@@ -89,22 +89,22 @@ try {
   assert.match(blockedVote.error, /Waiting for the host/);
   const ballotRecoveryHost = await connect();
   const ballotReconnected = onceEvent(player, "hostReconnected");
-  const ballotRecovered = await emitAck(ballotRecoveryHost, "recoverHost", { roomCode, password: "recover-pass" });
+  const ballotRecovered = await emitAck(ballotRecoveryHost, "resumeHost", { hostToken: created.hostToken, inviteToken: created.inviteToken });
   assert.equal(ballotRecovered.ok, true);
   await ballotReconnected;
   assert.equal((await emitAck(player, "submitVote", { sessionToken: joined.sessionToken, targetPlayerId: joinedTeammateOne.playerId })).ok, true, "A voter can submit their private ballot once the host returns");
   assert.equal((await emitAck(ballotRecoveryHost, "endRoom", { hostToken: ballotRecovered.hostToken })).ok, true);
 
   const expiringHost = await connect();
-  const expiring = await emitAck(expiringHost, "createRoom", { roomCode: secondRoomCode, password: "expire-pass" });
+  const expiring = await emitAck(expiringHost, "createRoom", { roomCode: secondRoomCode });
   const expiringPlayer = await connect();
-  const expiringJoin = await emitAck(expiringPlayer, "joinRoom", { roomCode: secondRoomCode, password: "expire-pass", userId: "Beni" });
+  const expiringJoin = await emitAck(expiringPlayer, "joinRoomByInvite", { inviteToken: expiring.inviteToken, userId: "Beni" });
   assert.equal(expiringJoin.ok, true);
   const ended = onceEvent(expiringPlayer, "roomEnded", 2_000);
   expiringHost.disconnect();
   const endedPayload = await ended;
   assert.match(endedPayload.message, /host did not return/i);
-  const staleRecovery = await emitAck(await connect(), "recoverHost", { roomCode: secondRoomCode, password: "expire-pass" });
+  const staleRecovery = await emitAck(await connect(), "resumeHost", { hostToken: expiring.hostToken, inviteToken: expiring.inviteToken });
   assert.equal(staleRecovery.ok, false, "A room should be deleted after the host grace period expires");
 
   console.log("HOST_RECONNECT_CHECK wait=ok reconnect=ok pausedHints=ok pausedBallot=ok timeoutPurge=ok");

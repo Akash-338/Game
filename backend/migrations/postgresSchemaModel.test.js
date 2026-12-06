@@ -24,6 +24,7 @@ const cloudPackControlsMigration = fs.readFileSync(path.join(directory, "017_clo
 const cloudPackDeleteFixMigration = fs.readFileSync(path.join(directory, "018_fix_cloud_word_pack_delete_rpc.sql"), "utf8");
 const cloudModerationMigration = fs.readFileSync(path.join(directory, "019_cloud_moderation_and_alerts_rpcs.sql"), "utf8");
 const cloudAbstentionFixMigration = fs.readFileSync(path.join(directory, "020_fix_cloud_abstention_vote_stage.sql"), "utf8");
+const passwordlessInviteMigration = fs.readFileSync(path.join(directory, "021_passwordless_room_invites.sql"), "utf8");
 const authoritativeTables = [
   "word_packs", "rooms", "players", "rounds", "hints", "hint_entries",
   "used_word_entries", "room_word_packs", "host_alerts", "votes", "game_events",
@@ -43,6 +44,17 @@ describe("PostgreSQL game schema migration", () => {
     expect(schema).toContain("CHECK (NOT (abstained AND skipped))");
     expect(schema).toContain("CREATE TABLE IF NOT EXISTS direct_messages");
     expect(schema).toContain("UNIQUE(room_id, player_id)");
+  });
+
+  test("adds private passwordless room invitations and a server-only invite bootstrap RPC", () => {
+    expect(schema).toContain("invite_token_hash TEXT UNIQUE");
+    expect(passwordlessInviteMigration).toContain("ALTER TABLE public.rooms ALTER COLUMN password_hash DROP NOT NULL");
+    expect(passwordlessInviteMigration).toContain("CREATE UNIQUE INDEX IF NOT EXISTS rooms_invite_token_hash_idx");
+    expect(passwordlessInviteMigration).toContain("CREATE OR REPLACE FUNCTION public.word_impostor_ensure_room_invite");
+    expect(passwordlessInviteMigration).toContain("REVOKE ALL ON FUNCTION public.word_impostor_ensure_room_invite");
+    expect(passwordlessInviteMigration).toContain("GRANT EXECUTE ON FUNCTION public.word_impostor_ensure_room_invite(TEXT, TEXT) TO service_role");
+    expect(passwordlessInviteMigration).toContain("GRANT EXECUTE ON FUNCTION public.word_impostor_create_room(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) TO service_role");
+    expect(passwordlessInviteMigration).not.toContain("p_password_hash");
   });
 
   test("requires backend-only access before any Supabase key is configured", () => {

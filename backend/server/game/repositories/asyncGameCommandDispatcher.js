@@ -19,13 +19,17 @@ export function createAsyncGameCommandDispatcher({ selectedRepository, sqliteCom
       if (isCloud) return cloudService.createRoom(payload);
       return requireMethod(sqliteCommands.createRoom, "sqliteCommands.createRoom")(payload);
     },
-    async joinRoom(payload) {
-      if (isCloud) return cloudService.joinRoom(payload);
-      return requireMethod(sqliteCommands.joinRoom, "sqliteCommands.joinRoom")(payload);
+    async ensureRoomInvite(hostToken, candidateInviteToken) {
+      if (isCloud) return cloudService.ensureRoomInvite(hostToken, candidateInviteToken);
+      return requireMethod(sqliteCommands.ensureRoomInvite, "sqliteCommands.ensureRoomInvite")(hostToken, candidateInviteToken);
     },
-    async recoverHostRoom(payload) {
-      if (isCloud) return cloudService.recoverHostRoom(payload);
-      return requireMethod(sqliteCommands.recoverHostRoom, "sqliteCommands.recoverHostRoom")(payload);
+    async joinRoomByInvite(payload) {
+      if (isCloud) return cloudService.joinRoomByInvite(payload);
+      return requireMethod(sqliteCommands.joinRoomByInvite, "sqliteCommands.joinRoomByInvite")(payload);
+    },
+    async resumePlayer(sessionToken) {
+      if (isCloud) return cloudService.resumePlayer(sessionToken);
+      return requireMethod(sqliteCommands.resumePlayer, "sqliteCommands.resumePlayer")(sessionToken);
     },
     async hostPlayerForSession(hostToken, sessionToken) {
       if (isCloud) return cloudService.hostPlayerForSession(hostToken, sessionToken);

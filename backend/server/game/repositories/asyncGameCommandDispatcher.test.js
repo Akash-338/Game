@@ -37,8 +37,9 @@ describe("async game command dispatcher", () => {
     };
     const cloudService = {
       createRoom: vi.fn().mockResolvedValue({ roomCode: "CLOUD" }),
-      joinRoom: vi.fn().mockResolvedValue({ roomCode: "CLOUD", playerId: "player-2" }),
-      recoverHostRoom: vi.fn().mockResolvedValue({ roomCode: "CLOUD", hostToken: "host-1" }),
+      ensureRoomInvite: vi.fn().mockResolvedValue("guest-token"),
+      joinRoomByInvite: vi.fn().mockResolvedValue({ roomCode: "CLOUD", playerId: "player-2" }),
+      resumePlayer: vi.fn().mockResolvedValue({ roomCode: "CLOUD", playerId: "player-2" }),
       hostPlayerForSession: vi.fn().mockResolvedValue({ id: "player-1" }),
       getRoomByCode: vi.fn().mockResolvedValue({ id: "room-cloud" }),
       getRoomByHostToken: vi.fn().mockResolvedValue({ id: "room-cloud" }),
@@ -61,8 +62,9 @@ describe("async game command dispatcher", () => {
     const dispatcher = createAsyncGameCommandDispatcher({ selectedRepository: { kind: "supabase", repository: cloud }, sqliteCommands: {}, cloudGameService: cloudService, operationIdFactory: () => "operation-1", now: () => 123 });
 
     await dispatcher.createRoom({ roomCode: "CLOUD" });
-    await dispatcher.joinRoom({ roomCode: "CLOUD", userId: "Maya" });
-    await dispatcher.recoverHostRoom({ roomCode: "CLOUD", password: "secret" });
+    await dispatcher.ensureRoomInvite("host-1", "guest-token");
+    await dispatcher.joinRoomByInvite({ inviteToken: "guest-token", userId: "Maya" });
+    await dispatcher.resumePlayer("player-session");
     await dispatcher.hostPlayerForSession("host-1", "session-1");
     await dispatcher.getRoomByCode("CLOUD");
     await dispatcher.getRoomByHostToken("host-1");
@@ -103,8 +105,9 @@ describe("async game command dispatcher", () => {
     expect(cloud.setDiscussionLockedAtomically).toHaveBeenCalledWith({ operationId: "operation-1", roomId: "room-cloud", hostToken: "host-1", locked: true, createdAt: 123 });
     expect(cloud.revealRolesAtomically).toHaveBeenCalledWith({ operationId: "operation-1", roomId: "room-cloud", hostToken: "host-1", eventId: "event-1", createdAt: 123 });
     expect(cloudService.createRoom).toHaveBeenCalledWith({ roomCode: "CLOUD" });
-    expect(cloudService.joinRoom).toHaveBeenCalledWith({ roomCode: "CLOUD", userId: "Maya" });
-    expect(cloudService.recoverHostRoom).toHaveBeenCalledWith({ roomCode: "CLOUD", password: "secret" });
+    expect(cloudService.ensureRoomInvite).toHaveBeenCalledWith("host-1", "guest-token");
+    expect(cloudService.joinRoomByInvite).toHaveBeenCalledWith({ inviteToken: "guest-token", userId: "Maya" });
+    expect(cloudService.resumePlayer).toHaveBeenCalledWith("player-session");
     expect(cloudService.hostPlayerForSession).toHaveBeenCalledWith("host-1", "session-1");
     expect(cloudService.getRoomByCode).toHaveBeenCalledWith("CLOUD");
     expect(cloudService.getRoomByHostToken).toHaveBeenCalledWith("host-1");
